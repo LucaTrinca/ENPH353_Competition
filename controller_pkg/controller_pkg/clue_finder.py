@@ -31,6 +31,17 @@ Every complete board it sees is also published on /drone/board_bearing (its
 direction from the camera), which the flight controller uses to correct its
 position on boards at known places.
 
+In landmark_states it also looks for the BACK of a board (a plain blue
+rectangle) in the front camera, or failing that the windsock above clue 8 (a
+chain of bright red balls), and publishes where it is in the image on
+/drone/landmark (frame_id 'back' or 'windsock'; x, y = image position as
+(pixel - centre) / focal length, right and down positive; z = image fraction).
+The second drone finds clue 8 from behind with it.
+
+Once the controller has been in any of final_states, only final_locations are
+submitted (the second drone, on its way to clue 8, sees other boards from far
+away; a misread one must not overwrite its clues 1 - 4).
+
 Topics: /left_camera/image_raw, /camera/image_raw, /right_camera/image_raw,
         /drone/state, /drone/status, /drone/pose_estimate (sub),
         /score_tracker, /drone/clues_flushed, /drone/board_bearing,
@@ -116,6 +127,9 @@ class ClueFinder(Node):
         # (RECOVER too: a recovery during the wall ride shouldn't cut a board short)
         self.declare_parameter('side_camera_states', ['TAKEOFF', 'TURN', 'RIDE', 'RECOVER'])
         self.declare_parameter('record_interval', 0.0)      # s between saved raw frames, 0 = off
+        self.declare_parameter('landmark_states', [''])     # states to look for a board's back / the windsock in
+        self.declare_parameter('final_states', [''])        # after any of these, only final_locations are submitted
+        self.declare_parameter('final_locations', [8])
         self.declare_parameter('photo_dir', '~/drone_images')
 
         p = lambda name: self.get_parameter(name).value  # noqa: E731
@@ -133,6 +147,11 @@ class ClueFinder(Node):
         self.cameras = [(name, topic) for name, topic in CAMERAS if name in list(p('cameras'))]
         self.side_camera_states = list(p('side_camera_states'))
         self.record_interval = float(p('record_interval'))
+        self.landmark_states = [s for s in p('landmark_states') if s]
+        self.final_states = [s for s in p('final_states') if s]
+        self.final_locations = [int(n) for n in p('final_locations')]
+        self.final = False
+        self.latest_landmark = None
         self.folder = os.path.join(os.path.expanduser(p('photo_dir')),
                                    datetime.now().strftime('clues_%Y%m%d_%H%M%S'))
         self.reader = None
@@ -152,6 +171,7 @@ class ClueFinder(Node):
         # Each board read: "camera,location,TYPE,VALUE" (the flight controller
         # uses known boards as landmarks)
         self.identified_pub = self.create_publisher(String, 'drone/board_identified', 10)
+        self.landmark_pub = self.create_publisher(PointStamped, 'drone/landmark', 10)
         self.frames = {}            # camera -> latest message
         self.processed = {}         # camera -> stamp of the last frame processed
         self.images = {}            # camera -> last converted frame (for the window)
@@ -193,7 +213,14 @@ class ClueFinder(Node):
     def state_callback(self, msg):
         if msg.data != self.state:
             self.state = msg.data
-            self.update_subscriptions()
+            self.update_subscriptions()     # (reads and submits a board a side camera was seeing)
+            if self.state in self.final_states and not self.final:
+                # Read and submit the boards still in view first (the last one
+                # before the final stretch is often still in the front camera)
+                for camera in list(self.events):
+                    self.save_board(camera, self.events.pop(camera))
+                self.final = True
+                self.get_logger().info(f'From now on only submitting clue(s) {self.final_locations}')
 
     def wanted(self, name):
         """Whether a camera should be subscribed in the current state."""
@@ -251,6 +278,10 @@ class ClueFinder(Node):
                     msg, desired_encoding='bgr8')
         if self.looking():
             self.find_boards(images, now)
+        if self.state in self.landmark_states and 'front' in images:
+            self.find_landmark(images['front'])
+        elif self.state not in self.landmark_states:
+            self.latest_landmark = None
         if (self.record_interval > 0.0
                 and (self.last_record is None or now - self.last_record >= self.record_interval)):
             self.last_record = now
@@ -258,6 +289,40 @@ class ClueFinder(Node):
             for name, image in images.items():
                 cv2.imwrite(os.path.join(self.folder, 'frames', f'{now:08.1f}_{name}.png'), image)
         return self.build_window(self.images) if self.show_cameras else None
+
+    def find_landmark(self, image):
+        """The back of a board (a complete, all-blue clue board outline), else the
+        windsock (the biggest patch of saturated red: its balls), in the front
+        camera. Published on drone/landmark."""
+        height, width = image.shape[:2]
+        focal = (width / 2.0) / math.tan(CAMERA_FOV['front'] / 2.0)
+        found = None
+        back = sign_detector.detect(image, min_banner_fraction=0.0, max_banner_fraction=0.15)
+        if back is not None:
+            found = ('back', back.centre, back.area_fraction, back.corners)
+        else:
+            hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+            red = cv2.inRange(hsv, np.array([0, 200, 50]), np.array([8, 255, 255]))
+            red |= cv2.inRange(hsv, np.array([172, 200, 50]), np.array([180, 255, 255]))
+            count, _, stats, _ = cv2.connectedComponentsWithStats(red)
+            if count > 1:
+                i = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+                x, y, w, h, area = stats[i]
+                if area >= 60:
+                    # Its top: the ball hanging right under the anchor swings least
+                    found = ('windsock', (x + w / 2.0, float(y)), area / float(width * height),
+                             np.array([[x, y], [x + w, y], [x + w, y + h], [x, y + h]], np.float32))
+        self.latest_landmark = found
+        if found is None:
+            return
+        kind, (u, v), fraction, _ = found
+        msg = PointStamped()
+        msg.header.stamp = self.frames['front'].header.stamp
+        msg.header.frame_id = kind
+        msg.point.x = (u - width / 2.0) / focal
+        msg.point.y = (v - height / 2.0) / focal
+        msg.point.z = float(fraction)
+        self.landmark_pub.publish(msg)
 
     def flush(self):
         for camera in list(self.events):
@@ -268,8 +333,9 @@ class ClueFinder(Node):
 
     def publish_bearing(self, name, image, detection):
         """Board direction in the camera: x = bearing [rad] (positive = toward the
-        image's right), y = fraction of the image the board covers. Stamped with
-        the image time, frame_id = camera name."""
+        image's right), y = fraction of the image the board covers, z = how far
+        below the image centre it is ((pixel - centre) / focal length). Stamped
+        with the image time, frame_id = camera name."""
         width = image.shape[1]
         focal = (width / 2.0) / math.tan(CAMERA_FOV[name] / 2.0)
         msg = PointStamped()
@@ -277,6 +343,7 @@ class ClueFinder(Node):
         msg.header.frame_id = name
         msg.point.x = math.atan((detection.centre[0] - width / 2.0) / focal)
         msg.point.y = float(detection.area_fraction)
+        msg.point.z = (detection.centre[1] - image.shape[0] / 2.0) / focal
         self.bearing_pub.publish(msg)
 
     def find_boards(self, images, now):
@@ -372,6 +439,8 @@ class ClueFinder(Node):
             location = clue_reader.KEYWORDS.index(reading[0]) + 1
             if location not in self.submit_locations:
                 self.get_logger().info(f'Clue {location} is not this drone\'s - not submitted')
+            elif self.final and location not in self.final_locations:
+                self.get_logger().info(f'Clue {location}: only clue(s) {self.final_locations} now - not submitted')
             elif self.submitted.get(location) != reading[1]:
                 self.submitted[location] = reading[1]
                 msg = String()
@@ -402,6 +471,12 @@ class ClueFinder(Node):
             detection = self.latest_detections.get(name)
             if detection is not None:
                 sign_detector.draw(image, detection, 'clue board')
+            if name == 'front' and self.latest_landmark is not None:
+                kind, _, _, corners = self.latest_landmark
+                cv2.polylines(image, [corners.astype(np.int32)], True, (255, 0, 255), 2)
+                x, y = corners[0]
+                cv2.putText(image, kind, (int(x), max(12, int(y) - 6)), cv2.FONT_HERSHEY_SIMPLEX,
+                            0.5, (255, 0, 255), 1)
             image = cv2.resize(image, (320, 240))
             cv2.putText(image, name, (8, 230), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
             tiles.append(image)

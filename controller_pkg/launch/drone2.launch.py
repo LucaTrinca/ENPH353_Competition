@@ -1,4 +1,4 @@
-"""Second drone: spawn it, bridge it and read clues 1 - 4 (west half of the arena).
+"""Second drone: spawn it, bridge it and read clues 1 - 4 (west half of the arena), then clue 8.
 
 Start the competition simulation first (it spawns the first drone), then:
 
@@ -6,7 +6,8 @@ Start the competition simulation first (it spawns the first drone), then:
 
 Everything for this drone lives under the drone2 namespace. It spawns in the
 free respawn box (bottom-left), 0.72 m north-west of the first drone, never
-touches the competition timer and only submits clues 1 - 4.
+touches the competition timer and only submits clues 1 - 4 and 8 (the first
+drone goes for clue 8 too).
 """
 from pathlib import Path
 
@@ -94,17 +95,26 @@ def generate_launch_description():
                     'team_id': 'TeamFizz',
                     'team_password': 'pass1234',
                     'show_cameras': True,
-                    # Front camera for clues 1 - 3, right camera for clue 4 (only
-                    # subscribed - so only rendered - while sliding past it)
+                    # Front camera for clues 1 - 4 and 8; the right camera for clue 4
+                    # on the older 'slide' route only (subscribed - so rendered -
+                    # only while sliding past it)
                     'cameras': ['front', 'right'],
                     'side_camera_states': ['TURN4', 'SLIDE', 'CLUE4_HOLD'],
-                    # This drone's clues (the first drone submits 5 - 8)
-                    'submit_locations': [1, 2, 3, 4],
+                    # This drone's clues (the first drone submits 5 - 8; both go for 8).
+                    # On the way to clue 8 only clue 8 (other boards are far away)
+                    'submit_locations': [1, 2, 3, 4, 8],
+                    'final_states': ['C8_CLIMB'],
+                    'final_locations': [8],
+                    # Clue 8 is found from behind: its back, or the windsock over it
+                    'landmark_states': ['C8_FIND', 'C8_ARC', 'C8_SEARCH'],
                     # Every flying state of drone_west_ride (each board is read from
                     # its viewing point, and seen on the way there)
                     'active_states': ['TAKEOFF', 'CLUE1', 'RIDE', 'FACE', 'CLUE_HOLD', 'TO_CORNER',
                                       'TURN_EAST', 'NORTH_WALL', 'TO_CLUE3', 'CLUE3', 'TO_LOOP', 'BOTTOM',
-                                      'TURN4', 'SLIDE', 'CLUE4_HOLD', 'RECOVER'],
+                                      'TURN4', 'SLIDE', 'CLUE4_HOLD', 'BACK_NORTH', 'NORTH_RIDE',
+                                      'TURN_SOUTH', 'CLIFF_RIDE', 'FACE4', 'CLUE4_FRONT', 'RECOVER',
+                                      'C8_CLIMB', 'C8_FIND', 'C8_ARC', 'C8_SEARCH',
+                                      'C8_APPROACH', 'C8_HOLD'],
                     'photo_dir': '~/drone_images/drone2',
                 }],
             ),

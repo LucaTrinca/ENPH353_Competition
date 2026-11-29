@@ -101,9 +101,49 @@ image, then 0.15 m/s for the last part. It never gets more than 0.4 m ahead of t
 
 About **10 - 12 s faster**. All 15 runs after the fixes read clue 8.
 
+## 4. Turn while taking off
+
+**Before:** take off and hover (~2.3 s), then turn 90 deg to face along the south wall on
+the spot (~3.4 s), then start riding: ~5.7 s from takeoff to riding.
+
+**Change:** drone 1 spawns facing north, but the south wall runs east. It now turns east on
+the way up (from 0.1 m, clear of the ground, at up to 0.9 rad/s). It starts riding as soon
+as it's at ride height and within 0.3 rad of east, and the ride finishes the turn. It still
+drifts north away from the wall (0.25 m behind the spawn) and holds the wall distance once
+the right sensor sees the wall. The spawn pose itself is the course's and can't change.
+
+**Parameters:** `takeoff_turn_altitude` 0.1, `takeoff_yaw_rate` 0.9, `takeoff_ride_yaw` 0.3.
+
+**Result (11 runs):** takeoff to riding **2.1 - 2.5 s** (was ~5.7 s), **about −3.5 s**.
+Drone 2 also takes off ~3.5 s sooner, since it waits for drone 1's ride. Timer in the 3
+runs where every clue was read: 88.3 - 92.4 s. **Kept.**
+
+## 5. Clue 5 close to the wall, the river, and a steadier takeoff
+
+**Clue 5.** It was missed whenever its board stood less than ~0.62 m from drone 1's line (5 of
+20 runs), and a miss also cost clue 6. Renders showed why: riding 0.4 m from the wall at 0.35 m
+up, a close board is too low in the left camera's view to be detected at all. Between x -2.3 and
+just past where clue 5 is read, drone 1 now rides **0.32 m from the wall at 0.25 m up**. The
+closest possible board is then detected and read across 0.4 m of the pass; the farthest
+behaves as before. (`clue5_zone`, `clue5_wall_distance`, `clue5_altitude`)
+
+**The river.** The down camera sees the river under the south wall line from x 0.3 to 2.9 (pale
+grey-blue water; grass and road read 0%). Reaching it now triggers the step-out to clue 6's line
+if clue 5 hasn't already, and resets x there: dead reckoning was 0.4 - 0.7 m behind at that point.
+It replaces the dead-reckoned x 2.5 fallback, which stepped out 0.8 m too late after a missed
+clue 5. (`river_trigger`, `river_start_x`, `river_fraction`, `river_confirm_time`)
+
+**Takeoff.** A gust at liftoff carried drone 1 0.6 m north-west, to 0.15 m from drone 2, in 3 of
+~13 runs: below 0.15 m the IMU's velocity was ignored, so the drift went uncorrected. It is now
+tracked from 4 cm up (accelerations capped at 3 m/s^2 there, so the liftoff jolt can't read as
+motion), and the takeoff holds a point instead of only damping its speed.
+
+**Result (5 runs): 40/40 clues right**, clue 5 included at y -1.81 and -1.74; timer 85.8 - 95.6 s;
+takeoff to riding 1.1 - 2.3 s.
+
 ## Open issues found while testing (not fixed)
 
-- **Clue 5 is missed when its board is placed close to the wall.** If the board ends up less
+- *(Fixed in step 5.)* **Clue 5 is missed when its board is placed close to the wall.** If the board ends up less
   than ~0.62 m from the drone's wall line (board y below about −1.75, depending on the
   drone's wobble), it doesn't fit in the side camera and is never seen. That happened in 5 of
   20 test runs; it never happened in the baseline batch only because no board landed that

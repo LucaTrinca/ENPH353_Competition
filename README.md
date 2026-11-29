@@ -42,8 +42,9 @@ ros2 launch controller_pkg drone_time_trial.launch.py
 ros2 launch controller_pkg drone_road_follow.launch.py
 
 # Drone wall ride: start timer, take off, ride the south wall (behind the spawn)
-# to the east corner (stepping out on the way to read clue 6, which faces west
-# 0.64 m in from the wall), turn, ride the east wall to the north-east corner,
+# to the east corner (low and close to the wall past clue 5; stepping out to read
+# clue 6, which faces west 0.64 m in from the wall, after clue 5 or once the down
+# camera sees the river), turn, ride the east wall to the north-east corner,
 # turn, ride the north wall to the tunnel and touch it (+5 bonus), then climb
 # to 2.3 m, cross onto the mountain's plateau and read clue 8, stop timer,
 # hover. Submits clues 5 - 8 (~2 min; clues 1 - 4 are the second drone's). tunnel_and_clue8:=false
@@ -60,13 +61,15 @@ ros2 launch controller_pkg drone_wall_ride.launch.py
 # runs (drone2 stays in the world). drone1_delay:=<s>, flight_params:=<yaml>.
 ros2 launch controller_pkg competition.launch.py
 
-# Second drone (clues 1 - 4): spawns "drone2" in the free respawn box (north-west
+# Second drone (clues 1 - 4, then 8): spawns "drone2" in the free respawn box (north-west
 # corner), waits until the first drone has left the box, reads clue 1 from just
 # south of it, rides the west wall north to clue 2, on to the north-west corner,
-# east along the north wall and down to clue 3, then south of the road loop
-# to clue 4 (read with the right camera), and lands. ~75 s. Everything
-# under /drone2; it never touches the timer and only submits clues 1 - 4 (the
-# first drone only 5 - 8). Start it after the simulation, alongside
+# east along the north wall and down to clue 3, back up and east along the north
+# wall to the cliff, south along it to clue 4 (front camera), then climbs to 2.6 m, finds clue 8 from
+# behind, flies round it and reads its face, and hovers there (~110 s). Everything
+# under /drone2; it never touches the timer and only submits clues 1 - 4 and 8 (the
+# first drone 5 - 8: both go for clue 8). clue8:=false lands after clue 4 instead.
+# Start it after the simulation, alongside
 # drone_wall_ride.launch.py. flight_params:=<yaml> overrides its parameters.
 ros2 launch controller_pkg drone2.launch.py
 
@@ -118,7 +121,7 @@ model with three xacro arguments (`my_robot.urdf.xacro`):
 Its controller is `drone_west_ride` (a subclass of `drone_wall_ride`: same wind
 cancelling, optical flow, altitude hold and stuck watchdog) and its own
 `clue_finder` (front camera, plus the right camera only at clue 4; submits
-locations 1 - 4). Topic names in both nodes are relative, so the first drone
+locations 1 - 4 and 8, and once on the way to clue 8 only 8). Topic names in both nodes are relative, so the first drone
 runs at the root and the second under `drone2`; `/clock` and `/score_tracker`
 are shared.
 
@@ -130,8 +133,11 @@ Route (x east, y north) and why:
 | Clue 2 (-5.16, 1.11 - 1.6), faces south | ride the west wall north at 0.5 m, stop when seen | front camera, ~25 deg from the side: the fir at (-5, 0.9) stands right in front of it |
 | Corner | on up the west wall to 0.5 m from the north wall | turn east here: both walls are in range before and after |
 | Clue 3 (-4.0, 1.67), faces west | east along the north wall (north of the fir at (-5, 1.8)), then down to 0.65 m in front of it | front camera, head on |
-| Clue 4 (-0.83, 0 - 0.63), faces north | diagonally to the south-west of the road loop, east along a lane just south of it (y 0.05: the truck drives the loop, and under the down camera it drags the optical flow along) to 0.5 m from the plateau, turn to -45 deg, slide north | right camera (looking south-west, 45 deg off the board's facing); it slides until the board is centred in the image. Straight north of the board an oak hides it |
-| End | | lands, out of drone 1's way |
+| Clue 4 (-0.83, 0 - 0.63), faces north | back up to the north wall line, ride the north wall east (on the left) to 0.5 m from the cliff (the plateau's west face), turn to -115 deg and move south along the cliff (on the left) at 0.15 m/s | front camera, ~32 deg off its facing: stops when the board covers 1.5% of the image, turns to centre it, holds 3 s. Every metre has a range fix: y from the north wall and x from the cliff ahead, then x from the cliff beside. (`clue4_route:=slide` is the older way: a lane just south of the road loop, then sliding north with the right camera at -45 deg; ~3 m of it had no y fix) |
+| Clue 8 (0.9, 1.2, on the plateau at 1.86 m), faces east | climb to 2.6 m on the clue 4 line (0.3 m above drone 1's 2.3, clear of the windsock hanging over the board from 2.27 m down), facing the board | from the west only its **back** is visible: a plain blue board, found with the board detector's banner check reversed (failing that, the windsock's red balls). The board is at a known place, so where its back appears in the image (direction, and how far below the camera's axis) gives the drone's position: a fix, as the estimate is typically 0.3 - 0.6 m off after the climb |
+| | an arc 1 m round the board by the south, facing it, to 45 deg off its face | its back, then its face, stay in view all the way, and every sighting corrects the position again: dead reckoning alone fell ~30% short over the plateau (the first version flew to a fixed viewing point and ended 1 m past it) |
+| | turn until the face is in view, centre it, move up to it until it covers 3% of the image (never closer than 0.6 m), hold 3 s | front camera, ~45 deg off its facing (like clue 4) |
+| End | | hovers there (`clue8:=false`: lands after clue 4, out of drone 1's way) |
 
 Things the route is built around:
 

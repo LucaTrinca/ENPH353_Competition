@@ -3,8 +3,10 @@
 
 Route (the wall is always on the drone's right):
   1. take off to the ride altitude drifting gently away from the south wall
-     (only 0.25 m behind the spawn), turn to face +x, and once the right
-     sensor sees the south wall hold the distance to it
+     (only 0.25 m behind the spawn), turning to face +x on the way up; once
+     the right sensor sees the south wall hold the distance to it, and start
+     riding as soon as it's at height and within 0.3 rad of +x (the ride
+     finishes the turn)
   2. ride the south (long) wall to the east corner
   3. turn left 90 deg and ride the east (short) wall to the north-east corner
   4. turn left again and ride the north wall west to the tunnel at the foot of
@@ -33,9 +35,11 @@ landmarks, not the dead-reckoned x (which drifts 30 - 60% over the lake):
   - when clue_finder has read clue 5 (location 5) from the left camera and
     the drone has gone clue6_clear_distance further (past the trees that
     stand on clue 6's line near clue 5), it steps out onto clue 6's line:
-    wall distance 1.04 m, still measured by the right range sensor. (If clue
-    5 is missed, it steps out when the dead-reckoned x passes
-    clue6_fallback_x.)
+    wall distance 1.04 m, still measured by the right range sensor - or, if
+    that comes first, as soon as the down camera sees the river under the
+    wall line (pale grey-blue water, from x 0.3 to 2.9 along it): a fixed
+    landmark ~2.7 m before clue 6, which also resets x there. (The last
+    resort, if neither happens: the dead-reckoned x passing clue6_fallback_x.)
   - it flies east along the line slowly until the front camera sees clue 6
     big enough to read (clue_finder's /drone/board_bearing), holds there so
     it can be read, then steps back to the wall and carries on. It gives up
@@ -72,6 +76,7 @@ Topics used: /clock, /imu, /altimeter, /down_camera/image_raw, /down_depth,
 import math
 import warnings
 
+import cv2
 import numpy as np
 import rclpy
 from cv_bridge import CvBridge
@@ -196,6 +201,12 @@ class DroneWallRide(Node):
         self.declare_parameter('max_climb_rate', 0.3)       # m/s
         self.declare_parameter('yaw_kp', 2.0)               # rad/s per rad
         self.declare_parameter('max_yaw_rate', 0.6)         # rad/s
+        # Takeoff: turn to face along the south wall while climbing (from this
+        # height, clear of the ground), and start riding once at height and
+        # within takeoff_ride_yaw of the wall's direction
+        self.declare_parameter('takeoff_turn_altitude', 0.12)  # m above the ground (downward range)
+        self.declare_parameter('takeoff_yaw_rate', 0.9)     # rad/s
+        self.declare_parameter('takeoff_ride_yaw', 0.3)     # rad
         self.declare_parameter('wall_yaw_gain', 0.05)       # yaw correction per wall fit (30 Hz)
         self.declare_parameter('flow_gain', 0.3)
         self.declare_parameter('flow_max_yaw_rate', 0.2)
@@ -250,8 +261,24 @@ class DroneWallRide(Node):
         self.declare_parameter('clue6_stop_area', 0.03)     # board fraction of the front image to stop at
         self.declare_parameter('clue6_dwell', 3.0)          # s held in front of the board
         self.declare_parameter('clue6_timeout', 25.0)       # s on the line before giving up
+        # Clue 5 (x -0.83, facing the south wall, 0.4 - 0.8 m in from the drone's
+        # line): passing it 0.4 m from the wall and 0.35 m up, a board close to
+        # the line is too low in the left camera's view to be seen at all (it
+        # was missed whenever it was < ~0.62 m away). Closer to the wall and
+        # lower, it's seen and read (rendered, both extreme positions)
+        self.declare_parameter('clue5_zone', [-2.3, 0.2])   # x (estimate) range ridden this way
+        self.declare_parameter('clue5_wall_distance', 0.32)  # m
+        self.declare_parameter('clue5_altitude', 0.25)      # m (board tops 0.20, the truck 0.08)
         self.declare_parameter('clue6_clear_distance', 0.6)  # m further after reading clue 5 (past its trees)
         self.declare_parameter('clue6_fallback_x', 2.5)     # m (dead-reckoned), step out here if clue 5 is missed
+        # The river under the south wall line (down camera): where it starts, x
+        # there, and how much of the middle of the down image must be water
+        self.declare_parameter('river_trigger', True)
+        # (Rendered: the middle third passes 40% water at x 0.28; 0.2 s later the
+        # drone is at ~0.35 - 0.45)
+        self.declare_parameter('river_start_x', 0.42)       # m, x when the river is confirmed below
+        self.declare_parameter('river_fraction', 0.4)       # of the middle third of the down image
+        self.declare_parameter('river_confirm_time', 0.2)   # s it must stay seen
         self.declare_parameter('clue_wait', 5.0)            # s to wait for clue_finder before stopping the timer
         # Stuck watchdog: no movement (0.15 m), climb (0.08 m) or turn (0.15 rad)
         # for watchdog_time in a state that should be making progress -> RECOVER:
@@ -292,6 +319,11 @@ class DroneWallRide(Node):
         self.max_climb_rate = float(p('max_climb_rate'))
         self.yaw_kp = float(p('yaw_kp'))
         self.max_yaw_rate = float(p('max_yaw_rate'))
+        self.takeoff_turn_altitude = float(p('takeoff_turn_altitude'))
+        self.takeoff_yaw_rate = float(p('takeoff_yaw_rate'))
+        self.takeoff_ride_yaw = float(p('takeoff_ride_yaw'))
+        self.takeoff_turning = False
+        self.ground_altitude = None     # altimeter on the ground before takeoff
         self.wall_yaw_gain = float(p('wall_yaw_gain'))
         self.flow_gain = float(p('flow_gain'))
         self.flow_max_yaw_rate = float(p('flow_max_yaw_rate'))
@@ -338,6 +370,15 @@ class DroneWallRide(Node):
         self.clue6_timeout = float(p('clue6_timeout'))
         self.clue6_clear_distance = float(p('clue6_clear_distance'))
         self.clue6_fallback_x = float(p('clue6_fallback_x'))
+        self.clue5_zone = [float(v) for v in p('clue5_zone')]
+        self.clue5_wall_distance = float(p('clue5_wall_distance'))
+        self.clue5_altitude = float(p('clue5_altitude'))
+        self.river_trigger = bool(p('river_trigger'))
+        self.river_start_x = float(p('river_start_x'))
+        self.river_fraction = float(p('river_fraction'))
+        self.river_confirm_time = float(p('river_confirm_time'))
+        self.river_since = None         # sim time the river was first seen (continuously)
+        self.river_reached = False
         self.clue_wait = float(p('clue_wait'))
         self.watchdog_time = float(p('watchdog_time'))
         self.recover_distance = float(p('recover_distance'))
@@ -535,11 +576,22 @@ class DroneWallRide(Node):
         if self.altitude is None or self.altitude < 0.15:
             # Still near the ground (ground contact is not wind)
             self.disturbance = tuple(0.9 * d for d in self.disturbance)
-            # ...and the liftoff jolt is not motion: integrated, it read as up to
-            # 1 m/s, and the takeoff then "corrected" it by flying into a wall.
-            # The optical flow isn't reliable this low either, so hold still.
-            self.vx = self.vy = 0.0
             self.yaw = wrap(self.yaw + self.yaw_rate * dt)
+            if self.ground_altitude is None or self.altitude is None or self.altitude < self.ground_altitude + 0.04:
+                # On the ground: not moving
+                self.vx = self.vy = 0.0
+                return
+            # Just off the ground: a gust can carry the drone off here (it once
+            # took it 0.6 m in 0.7 s, past the second drone), so track the
+            # motion - but the liftoff jolt is not motion (integrated in full it
+            # read as up to 1 m/s and the drone "corrected" it into a wall): cap
+            # what's integrated at a gust's size
+            ax, ay = clamp(ax, 3.0), clamp(ay, 3.0)
+            c, s = math.cos(self.yaw), math.sin(self.yaw)
+            self.vx += (c * ax - s * ay) * dt
+            self.vy += (s * ax + c * ay) * dt
+            self.x += self.vx * dt
+            self.y += self.vy * dt
             return
         elif self.in_contact():
             # Touching a wall: the contact force is not wind, so don't learn from
@@ -562,6 +614,7 @@ class DroneWallRide(Node):
 
     def down_image_callback(self, msg):
         frame = self.bridge.imgmsg_to_cv2(msg, desired_encoding='bgr8')
+        self.watch_for_river(frame)
         if self.velocity_estimator is None:
             # Low: consecutive frames, centre crop (keeps the wall beside the drone out)
             self.velocity_estimator = GroundVelocityEstimator(
@@ -611,6 +664,30 @@ class DroneWallRide(Node):
             self.vx += self.flow_gain * error * ux
             self.vy += self.flow_gain * error * uy
             self.flow_stats[3] += 1
+
+    def watch_for_river(self, frame):
+        """Riding the south wall toward clue 6: has the down camera reached the
+        river? Its water is pale grey-blue (hue ~120 - 135, little colour,
+        fairly bright) - unlike the grass, the dark road and the white lines.
+        Only the middle third of the image counts (the camera sees ~1 m around
+        it), so it fires about over the river's edge."""
+        if (not self.river_trigger or self.river_reached or self.leg != 0 or self.state != 'RIDE'
+                or self.clue6_phase != 'pending'):
+            self.river_since = None
+            return
+        h, w = frame.shape[:2]
+        middle = cv2.cvtColor(frame[h // 3: 2 * h // 3, w // 3: 2 * w // 3], cv2.COLOR_BGR2HSV)
+        water = cv2.inRange(middle, np.array([110, 10, 110]), np.array([150, 80, 220]))
+        if np.count_nonzero(water) < self.river_fraction * water.size:
+            self.river_since = None
+            return
+        if self.river_since is None:
+            self.river_since = self.sim_time
+        elif self.sim_time - self.river_since >= self.river_confirm_time:
+            self.river_reached = True
+            self.get_logger().info(f'River below (estimate x {self.x:+.2f}) - x reset to its edge, '
+                                   f'{self.river_start_x:+.2f}')
+            self.x = self.river_start_x
 
     # ---------------------------------------------------------------- control
 
@@ -705,7 +782,8 @@ class DroneWallRide(Node):
         twist.linear.x = self.mass * a_forward
         twist.linear.y = self.mass * a_left
         twist.linear.z = self.mass * a_up
-        twist.angular.z = clamp(self.yaw_kp * wrap(yaw_target - self.yaw), self.max_yaw_rate)
+        yaw_rate = self.takeoff_yaw_rate if self.state == 'TAKEOFF' else self.max_yaw_rate
+        twist.angular.z = clamp(self.yaw_kp * wrap(yaw_target - self.yaw), yaw_rate)
         self.cmd_pub.publish(twist)
 
     def high(self):
@@ -743,15 +821,25 @@ class DroneWallRide(Node):
             # little further before stepping out (a short distance: drift is small)
             past_clue5 = (self.clue5_read_x is not None
                           and self.x - self.clue5_read_x > self.clue6_clear_distance)
-            if self.clue6_phase == 'pending' and (past_clue5 or self.x > self.clue6_fallback_x):
+            if self.clue6_phase == 'pending' and (past_clue5 or self.river_reached
+                                                  or self.x > self.clue6_fallback_x):
                 self.clue6_phase = 'line'
                 self.clue6_since = self.sim_time
                 self.get_logger().info('Clue 6: stepping out onto its line '
-                                       + ('(past clue 5)' if past_clue5
-                                          else f'(clue 5 not read - estimate x {self.x:+.2f})'))
+                                       + ('(past clue 5)' if past_clue5 else
+                                          '(over the river)' if self.river_reached else
+                                          f'(clue 5 not read - estimate x {self.x:+.2f})'))
             if self.clue6_phase in ('line', 'hold'):
                 visiting = True
                 wall_target = self.clue6_wall_distance
+
+        # Past clue 5: closer to the wall and lower (until just past where it's read)
+        if self.leg == 0 and self.state == 'RIDE':
+            in_zone = (not visiting and self.clue5_zone[0] <= self.x <= self.clue5_zone[1]
+                       and (self.clue5_read_x is None or self.x < self.clue5_read_x + 0.3))
+            if in_zone:
+                wall_target = self.clue5_wall_distance
+            self.altitude_target = self.clue5_altitude if in_zone else self.ride_altitude
 
         if self.leg == 2:
             wall_target = self.tunnel_wall_distance
@@ -874,22 +962,43 @@ class DroneWallRide(Node):
             if elapsed >= 1.0 and self.altitude is not None:
                 self.send_score(0, 'NA')  # start the timer
                 self.altitude_pid.reset()
-                self.altitude_setpoint = self.altitude
-                self.hold_point = (self.x, self.y)
+                self.altitude_setpoint = self.ground_altitude = self.altitude
+                self.hold_point = (self.x, self.y + 0.12)   # a little away from the south wall
+                self.takeoff_turning = False
                 self.set_state('TAKEOFF')
         elif self.state == 'TAKEOFF':
-            # The south wall is right behind the spawn: drift gently forward,
-            # away from it, while climbing (a gust can push the drone onto it)
-            v_forward, v_left = self.body_velocity()
-            self.publish(self.speed_kp * (0.1 - v_forward), -self.position_kd * v_left, START[2], dt)
+            # The south wall is right behind the spawn: hold a point a little
+            # north of it (a gust at liftoff once carried the drone 0.6 m, to
+            # within 0.16 m of the second drone), and turn to face along the
+            # wall (east) on the way up - once started, the turn is kept (over
+            # the second drone the downward range reads it as the ground). Once
+            # the right sensor sees the wall, hold the distance to it instead.
             # (Clue 1 is the second drone's, so no hover here for the front camera)
-            if self.settled(abs(self.altitude - self.altitude_target) < 0.03, 0.5) or elapsed > 12.0:
-                self.hold_point = (self.x, self.y)
-                if self.test_climb:
+            if not self.takeoff_turning:
+                h = self.height_above_ground()
+                self.takeoff_turning = (not self.test_climb and h is not None
+                                        and h >= self.takeoff_turn_altitude)
+            heading = LEGS[0][1] if self.takeoff_turning else START[2]
+            if self.fresh(self.wall_time) and abs(wrap(LEGS[0][1] - self.yaw)) < 0.4:
+                v_forward, v_left = self.body_velocity()
+                ex, ey = self.hold_point[0] - self.x, self.hold_point[1] - self.y
+                a_forward = (self.position_kp * (math.cos(self.yaw) * ex + math.sin(self.yaw) * ey)
+                             - self.position_kd * v_forward)
+                a_left = -self.wall_kp * (self.wall[0] - self.wall_distance) - self.wall_kd * v_left
+            else:
+                self.hold(self.hold_point, heading, dt)
+                a_forward = None
+            if a_forward is not None:
+                self.publish(a_forward, a_left, heading, dt)
+            at_height = abs(self.altitude - self.altitude_target) < 0.05
+            if self.test_climb:
+                if self.settled(at_height, 0.5) or elapsed > 12.0:
+                    self.hold_point = (self.x, self.y)
                     self.altitude_target = self.cruise_altitude
                     self.set_state('CLIMB')
-                else:
-                    self.set_state('TURN')
+            elif (at_height and abs(wrap(LEGS[0][1] - self.yaw)) < self.takeoff_ride_yaw) or elapsed > 12.0:
+                # Straight into the ride: it finishes the turn and holds the wall distance
+                self.enter_ride()
         elif self.state == 'TURN':
             if self.leg == 2:
                 self.altitude_target = self.tunnel_altitude
