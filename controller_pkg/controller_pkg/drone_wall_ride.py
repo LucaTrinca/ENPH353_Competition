@@ -80,7 +80,7 @@ import cv2
 import numpy as np
 import rclpy
 from cv_bridge import CvBridge
-from geometry_msgs.msg import PointStamped, PoseStamped, Twist
+from geometry_msgs.msg import PointStamped, PoseStamped, Twist, TwistStamped
 from rclpy.node import Node
 from rclpy.signals import SignalHandlerOptions
 from ros_gz_interfaces.msg import Altimeter
@@ -226,6 +226,7 @@ class DroneWallRide(Node):
         self.declare_parameter('tunnel_timeout', 40.0)      # s on the north wall before giving up
         self.declare_parameter('cruise_altitude', 2.3)      # m above the start, crossing to the plateau
         self.declare_parameter('high_climb_rate', 0.2)      # m/s, gentle so the optical flow keeps working
+        self.declare_parameter('flow_max_high_vertical_speed', 0.3)  # m/s, above 1 m (0.4 s baseline: a few % zoom)
         # Aim a little west of the plateau's middle (2.0): the dead-reckoned cross
         # tends to fall ~0.8 m short (the down camera sees ground at very
         # different depths here), and the approach to clue 8 is visual anyway
@@ -342,6 +343,7 @@ class DroneWallRide(Node):
         self.tunnel_timeout = float(p('tunnel_timeout'))
         self.cruise_altitude = float(p('cruise_altitude'))
         self.high_climb_rate = float(p('high_climb_rate'))
+        self.flow_max_high_vertical_speed = float(p('flow_max_high_vertical_speed'))
         self.plateau = (float(p('plateau_x')), float(p('plateau_y')))
         self.cross_speed = float(p('cross_speed'))
         self.cross_climb_altitude = min(float(p('cross_climb_altitude')), self.cruise_altitude - 0.05)
@@ -397,6 +399,12 @@ class DroneWallRide(Node):
         self.cmd_pub = self.create_publisher(Twist, 'cmd_vel', 1)
         self.score_pub = self.create_publisher(String, '/score_tracker', 1)
         self.pose_pub = self.create_publisher(PoseStamped, 'drone/pose_estimate', 1)
+        # Every optical flow result, for checking its accuracy (stamp = the
+        # image's): linear x/y = forward/left m/s (NaN = no measurement),
+        # linear.z = height used; angular.x = 0 none, 1 rejected (turning /
+        # climbing), 2 used, 3 used across a lone edge only; angular.y = 1 if
+        # the high (0.4 s baseline) estimator
+        self.flow_pub = self.create_publisher(TwistStamped, 'drone/flow', 10)
         self.state_pub = self.create_publisher(String, 'drone/state', 10)
         self.status_pub = self.create_publisher(String, 'drone/status', 1)
         self.create_subscription(Clock, '/clock', self.clock_callback, 1)
@@ -639,16 +647,25 @@ class DroneWallRide(Node):
             self.high_velocity_estimator.reset()
             estimator = self.velocity_estimator
         velocity = estimator.update(frame, stamp, h + DOWN_CAMERA_HEIGHT_OFFSET)
+        report = TwistStamped()
+        report.header = msg.header
+        report.twist.linear.x, report.twist.linear.y = velocity if velocity is not None else (math.nan, math.nan)
+        report.twist.linear.z = h + DOWN_CAMERA_HEIGHT_OFFSET
+        report.twist.angular.y = 1.0 if h > 1.0 else 0.0
         # Flow diagnostics: frames seen / with a measurement / used (logged by drone 2)
         self.flow_stats[0] += 1
         if velocity is not None:
             self.flow_stats[1] += 1
         # Climbing zooms the image. High up, over the 0.4 s baseline a gentle climb
         # (0.2 m/s) zooms it only a few %, so the flow is still used then.
-        max_vertical = 0.3 if h > 1.0 else self.flow_max_vertical_speed
+        max_vertical = self.flow_max_high_vertical_speed if h > 1.0 else self.flow_max_vertical_speed
         if (velocity is None or abs(self.yaw_rate) > self.flow_max_yaw_rate
                 or abs(self.vertical_speed) > max_vertical):
+            report.twist.angular.x = 0.0 if velocity is None else 1.0
+            self.flow_pub.publish(report)
             return
+        report.twist.angular.x = 2.0 if estimator.constraint is None else 3.0
+        self.flow_pub.publish(report)
         forward, left = velocity
         self.flow_stats[2] += 1
         self.last_flow = (forward, left)
