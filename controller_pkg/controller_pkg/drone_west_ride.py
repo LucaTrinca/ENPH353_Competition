@@ -175,7 +175,9 @@ class DroneWestRide(DroneWallRide):
         # north: a gust at liftoff can push the drone 0.6 m, out of its view
         self.declare_parameter('clue1_view_x', -5.78)
         self.declare_parameter('clue1_view_y', -2.3)
-        self.declare_parameter('clue1_dwell', 2.5)          # s after first seeing it
+        # Holds while reading a board: at 5%+ of the 1280 x 960 front image its letters
+        # are 20+ px, and the reader has ~6 views a second
+        self.declare_parameter('clue1_dwell', 1.2)          # s after first seeing it
         self.declare_parameter('clue1_timeout', 8.0)
         self.declare_parameter('west_wall_distance', 0.5)   # m, drone centre to the west wall (clear of the firs)
         self.declare_parameter('pull_out_distance', 0.8)    # m north over which it moves out to west_wall_distance
@@ -193,7 +195,7 @@ class DroneWestRide(DroneWallRide):
         self.declare_parameter('drone1_clear_time', 2.0)    # s (drone 1 is ~1.5 m away by then)
         self.declare_parameter('drone1_wait', 5.0)          # s without word from drone 1: go anyway
         self.declare_parameter('drone1_state_topic', '/drone/state')
-        self.declare_parameter('clue2_dwell', 3.0)          # s in front of clue 2
+        self.declare_parameter('clue2_dwell', 1.5)          # s in front of clue 2
         # Clues 3 and 4
         self.declare_parameter('clues_3_4', True)           # False: stop after clue 2
         self.declare_parameter('leg_speed', 0.4)            # m/s on the point-to-point legs
@@ -214,7 +216,9 @@ class DroneWestRide(DroneWallRide):
         self.declare_parameter('north_lane_end_y', 2.25)
         self.declare_parameter('clue3_view_x', -4.65)       # 0.65 m west of clue 3 (-4.0, 1.67)
         self.declare_parameter('clue3_view_y', 1.67)
-        self.declare_parameter('clue3_dwell', 2.5)          # s after first seeing it
+        self.declare_parameter('clue3_dwell', 1.0)          # s after first seeing it
+        # The hop down to clue 3's viewing point ends once the board is this big
+        self.declare_parameter('clue3_read_area', 0.03)     # board fraction of the front image
         self.declare_parameter('clue3_timeout', 8.0)
         # South of the loop: the truck drives round the loop (its bottom side at
         # y 0.5), and under the down camera it drags the optical flow along
@@ -231,7 +235,7 @@ class DroneWestRide(DroneWallRide):
         self.declare_parameter('north_ride_speed', 1.0)     # m/s east along the north wall
         self.declare_parameter('cliff_distance', 0.5)       # m from the cliff (front range, then left range)
         self.declare_parameter('cliff_heading_deg', -115.0)  # facing while moving south: clue 4 in the front image
-        self.declare_parameter('cliff_speed', 0.15)         # m/s south along the cliff
+        self.declare_parameter('cliff_speed', 0.25)         # m/s south along the cliff
         self.declare_parameter('cliff_min_area', 0.015)     # front board this big = clue 4, close enough to read (0.9% was too far)
         self.declare_parameter('cliff_give_up_y', -0.5)     # past every clue 4 position (estimate)
         self.declare_parameter('clue4_heading_deg', -45.0)
@@ -241,7 +245,7 @@ class DroneWestRide(DroneWallRide):
         # flow can't see the motion along it): the board's bearing leads anyway
         self.declare_parameter('slide_max_y', 1.7)
         self.declare_parameter('slide_gain', 0.8)           # m/s north per rad of the board right of the image centre
-        self.declare_parameter('clue4_dwell', 3.0)          # s in front of clue 4
+        self.declare_parameter('clue4_dwell', 1.5)          # s in front of clue 4
         self.declare_parameter('land_when_done', True)      # land at the end (out of drone 1's way)
         self.declare_parameter('clue8', True)               # after clue 4, clue 8 (then hover there)
         self.declare_parameter('clue8_altitude', 2.6)       # m above the start (plateau top 1.82, drone 1 at 2.3)
@@ -300,6 +304,9 @@ class DroneWestRide(DroneWallRide):
         self.stop_gain = float(p('stop_gain'))
         self.cliff_stop_gain = float(p('cliff_stop_gain'))
         self.cliff_close = False
+        # Corner turns at the first drone's turn rate (0.9 rad/s; the optical flow
+        # is off above 0.2 rad/s anyway, so a quicker turn is less time on the IMU alone)
+        self.fast_turn_states = ('TURN_EAST', 'TURN_SOUTH', 'TURN4')
         self.back_north_tolerance = float(p('back_north_tolerance'))
         self.plateau_face_x = float(p('plateau_face_x'))
         self.points = {prefix: (float(p(prefix + '_x')), float(p(prefix + '_y')))
@@ -309,6 +316,7 @@ class DroneWestRide(DroneWallRide):
         self.points['north_lane_back'] = self.points['north_lane_end']
         self.clue3_dwell = float(p('clue3_dwell'))
         self.clue3_timeout = float(p('clue3_timeout'))
+        self.clue3_read_area = float(p('clue3_read_area'))
         self.clue4_heading = math.radians(float(p('clue4_heading_deg')))
         self.clue4_route = str(p('clue4_route'))
         self.north_ride_speed = float(p('north_ride_speed'))
@@ -670,10 +678,17 @@ class DroneWestRide(DroneWallRide):
         elif self.state in ('TURN_EAST', 'TURN4', 'TURN_SOUTH'):
             heading = {'TURN_EAST': EAST, 'TURN4': self.clue4_heading, 'TURN_SOUTH': self.cliff_heading}[self.state]
             self.hold(self.hold_point, heading, dt)
-            if self.settled(abs(wrap(heading - self.yaw)) < 0.08, 0.3) or elapsed > 8.0:
+            if self.settled(abs(wrap(heading - self.yaw)) < 0.1, 0.15) or elapsed > 8.0:
                 self.next_step()
         elif self.state in LEGS:
             arrived = self.fly_leg(dt)
+            if (self.state == 'TO_CLUE3' and self.board_in_view() and self.sim_time - self.front_board_time < 0.3
+                    and self.front_board_area >= self.clue3_read_area):
+                # Big enough to read already: no need to reach the viewing point
+                self.get_logger().info(f'Clue 3: in view ({self.front_board_area * 100:.1f}% of the front image) '
+                                       f'{math.hypot(self.goal[0] - self.x, self.goal[1] - self.y):.2f} m before '
+                                       f'the viewing point - reading it here')
+                arrived = True
             if arrived or elapsed > self.goal[4]:
                 if not arrived:
                     self.get_logger().warn(f'{self.state}: not there after {elapsed:.0f} s '
@@ -858,7 +873,7 @@ class DroneWestRide(DroneWallRide):
         gx, gy, heading, speed, _ = self.goal
         if not self.goal_turned:
             self.hold(self.hold_point, heading, dt)
-            if self.settled(abs(wrap(heading - self.yaw)) < 0.08, 0.3):
+            if self.settled(abs(wrap(heading - self.yaw)) < 0.1, 0.15):
                 self.goal_turned = True
                 self.settled_time = None
             return False
@@ -868,7 +883,7 @@ class DroneWestRide(DroneWallRide):
             self.hold((gx, gy), heading, dt)
         else:
             # Velocity toward the end point, slowing down over the last metre
-            v = min(speed, self.approach_gain * distance)
+            v = min(speed, self.stop_gain * distance)
             ax = self.speed_kp * (v * ex / distance - self.vx)
             ay = self.speed_kp * (v * ey / distance - self.vy)
             c, s = math.cos(self.yaw), math.sin(self.yaw)
@@ -876,7 +891,7 @@ class DroneWestRide(DroneWallRide):
         self.get_logger().info(f'{self.state}: {distance:.2f} m to go', throttle_duration_sec=1.0)
         if self.state == 'BACK_NORTH':
             return distance < self.back_north_tolerance
-        return self.settled(distance < 0.08, 0.3)
+        return self.settled(distance < 0.1, 0.2)
 
     def north_ride(self, dt, v_forward, v_left):
         """East along the north wall (on the left, at the north lane's distance)

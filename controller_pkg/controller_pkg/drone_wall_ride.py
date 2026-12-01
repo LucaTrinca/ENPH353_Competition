@@ -266,13 +266,13 @@ class DroneWallRide(Node):
         self.declare_parameter('cross_overshoot', 1.0)      # m past the plateau point
         self.declare_parameter('clue8_speed', 0.15)         # m/s west across the plateau, close to clue 8
         self.declare_parameter('clue8_far_speed', 0.3)      # m/s while it covers less than clue8_near_area
-        self.declare_parameter('clue8_near_area', 0.009)    # board fraction of the front image (slow down from here)
+        self.declare_parameter('clue8_near_area', 0.012)    # board fraction of the front image (slow down from here)
         self.declare_parameter('clue8_lead', 0.4)           # m, furthest the moving point gets ahead of the drone
-        # Stop once it's big enough to read reliably: 1.2% of the 1280 x 960 front
-        # image (letters ~10.5 px), about where the plateau is reached. Look-alike
-        # test words read right from 1.2 - 1.6% views; at 0.8 - 1.1% D0O8B QO read
-        # as D0O8B QOQ. (At 720 x 480, 2% was tried: O0DQ read as O0QQ)
-        self.declare_parameter('clue8_stop_area', 0.012)    # board fraction of the front image to stop at
+        # Stop once it's big enough to read reliably: 1.6% of the 1280 x 960 front
+        # image (letters ~12 px), about where the plateau is reached. Look-alike
+        # test words: at 1.2 - 1.3% D0O8B QO read right only sometimes (QQQ once),
+        # at 0.8 - 1.1% as D0O8B QOQ. (At 720 x 480, 2% was tried: O0DQ read as O0QQ)
+        self.declare_parameter('clue8_stop_area', 0.016)    # board fraction of the front image to stop at
         self.declare_parameter('clue8_dwell', 1.5)          # s held in front of it (~7 views for the reader)
         # Clue 8 is readable from ~2 m: during the cross, once at cruise height and
         # it covers clue8_stop_area, read it there instead of flying on to the
@@ -308,7 +308,7 @@ class DroneWallRide(Node):
         # the line is too low in the left camera's view to be seen at all (it
         # was missed whenever it was < ~0.62 m away). Closer to the wall and
         # lower, it's seen and read (rendered, both extreme positions)
-        self.declare_parameter('clue5_zone', [-2.3, 0.2])   # x (estimate) range ridden this way
+        self.declare_parameter('clue5_zone', [-3.5, 0.2])   # x (estimate) range ridden this way (starts early: the estimate can lag ~1.5 m here)
         self.declare_parameter('clue5_wall_distance', 0.32)  # m
         self.declare_parameter('clue5_altitude', 0.25)      # m (board tops 0.20, the truck 0.08)
         self.declare_parameter('clue6_clear_distance', 0.6)  # m further after reading clue 5 (past its trees)
@@ -365,6 +365,7 @@ class DroneWallRide(Node):
         self.max_climb_rate = float(p('max_climb_rate'))
         self.yaw_kp = float(p('yaw_kp'))
         self.max_yaw_rate = float(p('max_yaw_rate'))
+        self.fast_turn_states = ('TURN',)   # turned at turn_yaw_rate (subclasses add theirs)
         self.takeoff_turn_altitude = float(p('takeoff_turn_altitude'))
         self.takeoff_yaw_rate = float(p('takeoff_yaw_rate'))
         self.takeoff_ride_yaw = float(p('takeoff_ride_yaw'))
@@ -865,7 +866,7 @@ class DroneWallRide(Node):
         twist.linear.y = self.mass * a_left
         twist.linear.z = self.mass * a_up
         yaw_rate = (self.takeoff_yaw_rate if self.state == 'TAKEOFF'
-                    else self.turn_yaw_rate if self.state == 'TURN'
+                    else self.turn_yaw_rate if self.state in self.fast_turn_states
                     else self.clue8_steer_rate if self.state == 'CLUE8' and self.clue8_spin_phase is None
                     else self.max_yaw_rate)
         twist.angular.z = clamp(self.yaw_kp * wrap(yaw_target - self.yaw), yaw_rate)

@@ -286,6 +286,27 @@ at the cliff), and no front-range x corrections more than 0.3 m off the estimate
 **Result (5 runs after the fix):** no overshoots or recoveries on the route; drone 2 about
 **7 s quicker** to clue 4.
 
+## Drone 2: quicker turns, past clue 3 quickly, shorter holds
+
+- Corner turns (north-west corner, south at the cliff) at 0.9 rad/s (was 0.6), done within
+  0.1 rad held 0.15 s (was 0.08 rad, 0.3 s).
+- The hops along the north wall and down to clue 3 ease in faster (`stop_gain` 1.2) and
+  count as arrived within 0.1 m.
+- The hop down to clue 3 ends once the board covers 3% of the front image (`clue3_read_area`;
+  it is read 0.12 - 0.23 m before the viewing point, at 5 - 10% of the image), then a 1.0 s hold
+  (was 2.5).
+- Holds at clues 1, 2 and 4: 1.2 / 1.5 / 1.5 s (were 2.5 / 3 / 3); with the 1280 x 960 camera
+  these boards cover 5%+ of the image, letters 20+ px.
+- Along the cliff to clue 4 at 0.25 m/s (was 0.15).
+
+**Result (5 runs, look-alike and random clue sets):** clues 1 - 4 read right whenever seen.
+Takeoff to clue 4 done **52 - 63 s** in 4 of 5 runs (was ~66 - 79). The turn south at the cliff
+(115 deg) didn't get quicker: most of it is the turning itself.
+
+**Also from that batch (drone 1):** clue 8 is now read at **1.6%** of the image (`D0O8B QO`
+read right only sometimes at 1.2 - 1.3%), and the clue 5 zone starts at estimated x -3.5
+(was -2.3): the estimate once lagged ~1.5 m and the zone began past clue 5.
+
 ## Open issues found while testing (not fixed)
 
 - **Takeoff into the south-west corner.** In 1 of the last 5 runs a gust at liftoff pushed
@@ -298,6 +319,10 @@ at the cliff), and no front-range x corrections more than 0.3 m off the estimate
   liftoff, unnoticed by its estimate; it then rode the south wall ~1.9 m out (past the side
   sensors' 1.5 m range) and never saw clue 5. A search for the wall when the right sensor sees
   nothing (as drone 2 does) would catch this.
+- **Clue 4 behind the oak.** With clue 4 at y 0.46 - 0.52 (just south of the oak at
+  (-0.92, 0.92)), the cliff ride never sees it in about half the runs (6 of ~11, every batch
+  since the cliff route); elsewhere 95 of 97. A short look back north when nothing is seen by
+  y 0.3 might catch it.
 - **Drone 2 took clue 3's board for clue 2** in 1 run: right after clue 1 it saw a board ahead
   (clue 3's, 3.4% of the image) and stopped to face it, so the real clue 2 was never read.
 - **Clue 6 missed once** in 10 runs after a close-up clue 5 read (step-out right after
