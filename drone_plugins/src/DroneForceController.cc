@@ -25,7 +25,8 @@
  *   <topic>/model/<model_name>/cmd_vel</topic>
  *   <reset_topic>/model/<model_name>/reset</reset_topic>
  *   <cmd_timeout>0.5</cmd_timeout>
- *   <max_accel>20</max_accel>         per-axis command limit [m/s^2], force limit = mass x max_accel
+ *   <max_accel>9.8</max_accel>        limit on the commanded acceleration's magnitude [m/s^2]
+ *                                     (all three axes together), force limit = mass x max_accel
  *   <linear_drag>1.0</linear_drag>    N per m/s
  *   <attitude_wn>10</attitude_wn>     natural frequency of roll/pitch hold
  *   <yaw_rate_gain>10</yaw_rate_gain>
@@ -76,7 +77,7 @@ public:
 
     const std::string linkName = _sdf->Get<std::string>("link_name", "chassis").first;
     this->cmdTimeout = _sdf->Get<double>("cmd_timeout", 0.5).first;
-    const double maxAccel = _sdf->Get<double>("max_accel", 20.0).first;
+    const double maxAccel = _sdf->Get<double>("max_accel", 9.8).first;
     const double wn = _sdf->Get<double>("attitude_wn", 10.0).first;
     this->attKp = wn * wn;
     this->attKd = 2.0 * wn;  // critically damped
@@ -183,8 +184,12 @@ public:
     const gz::math::Quaterniond rot = pose->Rot();
 
     // Linear: commanded force in the yaw-aligned frame + gravity compensation + drag
-    for (int i = 0; i < 3; ++i)
-      forceCmd[i] = std::clamp(forceCmd[i], -this->maxForce, this->maxForce);
+    // Limit the commanded acceleration's magnitude (all axes together, not each
+    // axis on its own: per axis, three axes at the limit would total 1.7x it).
+    // Gravity compensation is added on top: hovering isn't commanded acceleration
+    const double forceNorm = forceCmd.Length();
+    if (forceNorm > this->maxForce)
+      forceCmd *= this->maxForce / forceNorm;
     const gz::math::Quaterniond yawOnly(0.0, 0.0, rot.Yaw());
     const gz::math::Vector3d force = yawOnly.RotateVector(forceCmd)
       - this->mass * this->gravity - this->linearDrag * (*linVelWorld);

@@ -17,21 +17,12 @@
   gz_type_name: "gz.msgs.Empty"
   direction: ROS_TO_GZ
 
-# Front camera (clues 1 and 2)
+# Front camera (clues 1 - 4)
 - ros_topic_name: "/drone2/camera/image_raw"
   gz_topic_name: "/drone2/camera/image_raw"
   ros_type_name: "sensor_msgs/msg/Image"
   gz_type_name: "gz.msgs.Image"
   direction: GZ_TO_ROS
-
-# Right camera (clues 3 and 4, beside the drone). Lazy: bridged and rendered
-# only while clue_finder subscribes (at those two boards)
-- ros_topic_name: "/drone2/right_camera/image_raw"
-  gz_topic_name: "/drone2/right_camera/image_raw"
-  ros_type_name: "sensor_msgs/msg/Image"
-  gz_type_name: "gz.msgs.Image"
-  direction: GZ_TO_ROS
-  lazy: true
 
 # Down camera (optical flow)
 - ros_topic_name: "/drone2/down_camera/image_raw"

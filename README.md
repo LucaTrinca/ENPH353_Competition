@@ -4,9 +4,9 @@ This repository is the `src/` folder of `~/2026_competition_ws`.
 
 | Package | Description |
 | :--- | :--- |
-| `controller_pkg` | Our ROS2 nodes: drone time trial, drone keyboard teleop, car time trial / PID road following. |
+| `controller_pkg` | Our ROS2 nodes: the two competition drones (`drone_wall_ride`, `drone_west_ride`), the clue board reader (`clue_finder`), and a keyboard teleop. |
 | `drone_plugins` | Gazebo system plugin (`DroneForceController`) that flies the drone with force commands from `/cmd_vel`. |
-| `my_robot_pkg` | Robot model (modified from [ENPH353/my_robot_pkg](https://github.com/ENPH353/my_robot_pkg)): drone (default) or car via the `robot_type` xacro arg. |
+| `my_robot_pkg` | Robot model (modified from [ENPH353/my_robot_pkg](https://github.com/ENPH353/my_robot_pkg)): the drone. |
 
 The competition world is not included; clone it next to these packages.
 
@@ -32,23 +32,14 @@ Open a new terminal for each command and source the workspace first: `source ~/2
 # Simulation (spawns the drone)
 ros2 launch my_robot_bringup my_robot.launch.py
 
-# Drone time trial: start timer, take off, fly forward, hover, stop timer
-ros2 launch controller_pkg drone_time_trial.launch.py
-
-# Drone road following: start timer, climb to 0.3 m, follow the road with the
-# downward camera for 60 s (rightmost branch at junctions), stop timer, keep
-# hovering. Opens the down camera debug window and a front camera window.
-# Start it with the drone on the ground (it zeroes the altimeter there).
-ros2 launch controller_pkg drone_road_follow.launch.py
-
 # Drone wall ride: start timer, take off, ride the south wall (behind the spawn)
 # to the east corner (low and close to the wall past clue 5; stepping out to read
 # clue 6, which faces west 0.64 m in from the wall, after clue 5 or once the down
 # camera sees the river), turn, ride the east wall (1.5 m/s, no boards there) to the
 # north-east corner, turn, ride the north wall to the tunnel and touch it (+5 bonus),
 # then back off from it and climb (both at once) to 2.3 m, cross onto the mountain's plateau and read clue 8, stop timer,
-# hover. Submits clues 5 - 8 (~80 s; clues 1 - 4 are the second drone's). tunnel_and_clue8:=false
-# stops at the north-east corner instead. Starts two programs: drone_wall_ride (flight only) and
+# hover. Submits clues 5 - 8 (~80 s; clues 1 - 4 are the second drone's).
+# Starts two programs: drone_wall_ride (flight only) and
 # clue_finder (cameras: finds, reads and submits the clue boards to the score
 # tracker, saves them to ~/drone_images/clues_<time>/ with clues_read.csv, and
 # opens the camera window - front and left; the right camera is off). They are separate processes so
@@ -61,15 +52,13 @@ ros2 launch controller_pkg drone_wall_ride.launch.py
 # runs (drone2 stays in the world). drone1_delay:=<s>, flight_params:=<yaml>.
 ros2 launch controller_pkg competition.launch.py
 
-# Second drone (clues 1 - 4): spawns "drone2" in the free respawn box (north-west
-# corner), waits until the first drone has left the box, reads clue 1 from just
+# Second drone (clues 1 - 4): spawns "drone2" in the start box (beside drone 1,
+# north-west of it), waits until the first drone has left the box, reads clue 1 from just
 # south of it, rides the west wall north to clue 2, on to the north-west corner,
 # east along the north wall and down to clue 3, back up and east along the north
 # wall to the cliff, south along it to clue 4 (front camera), then lands. Everything
 # under /drone2; it never touches the timer and only submits clues 1 - 4 (the first
-# drone 5 - 8). Its clue 8 trip (climb to 2.6 m, find clue 8 from behind, fly round
-# it and read its face) is switched off - drone 1 reads clue 8 every run; 'clue8':
-# True and 8 in submit_locations in drone2.launch.py turn it back on.
+# drone 5 - 8; drone 1 reads clue 8).
 # Start it after the simulation, alongside
 # drone_wall_ride.launch.py. flight_params:=<yaml> overrides its parameters.
 ros2 launch controller_pkg drone2.launch.py
@@ -84,7 +73,7 @@ ros2 launch controller_pkg drone_teleop.launch.py
 
 | Sensor | Topic | Use |
 | :--- | :--- | :--- |
-| Down camera, 320x240 at 15 Hz, 134 deg FOV | `/down_camera/image_raw` | Road following, ground velocity (optical flow) |
+| Down camera, 320x240 at 15 Hz, 134 deg FOV | `/down_camera/image_raw` | Ground velocity (optical flow) |
 | Front camera, 1280x960 at 5 Hz, tilted down 0.6 rad | `/camera/image_raw` | Clue boards |
 | Left / right cameras, 1280x960 at 5 Hz, 70 deg FOV, tilted down 0.25 rad | `/left_camera/image_raw`, `/right_camera/image_raw` | Clue boards beside the drone (wall ride) |
 | Right range sensor (32x4 depth strip, 1.2 rad wide), 30 Hz | `/right_depth` | Distance to the wall on the right, and the wall's angle (yaw correction) |
@@ -101,9 +90,7 @@ set it to whatever acceleration limit the competition enforces.
 (scaling factor 1: force = mass x (wind velocity - drone velocity) per second), so the heavy
 drone does **not** escape it: the wind (1 m/s, direction swinging +/-137 deg every 10 s, +/-80%
 gusts) pushes with up to ~1.8 m/s^2. The wall ride measures that push with a disturbance
-observer (IMU acceleration minus commanded acceleration, low-passed) and cancels it. The road
-follower's older wind estimator assumed a mass-independent force, which is why it read
-14-220 m/s at 20 kg - its feedforward is off.
+observer (IMU acceleration minus commanded acceleration, low-passed) and cancels it.
 
 The competition launch only bridges `/camera/image_raw`. The drone launch files bridge the
 other sensors with `controller_pkg/config/drone_sensors_bridge.yaml`.
@@ -121,8 +108,7 @@ model with three xacro arguments (`my_robot.urdf.xacro`):
 
 Its controller is `drone_west_ride` (a subclass of `drone_wall_ride`: same wind
 cancelling, optical flow, altitude hold and stuck watchdog) and its own
-`clue_finder` (front camera, plus the right camera only at clue 4; submits
-locations 1 - 4; with its clue 8 trip on, also 8, and once on the way to clue 8 only 8). Topic names in both nodes are relative, so the first drone
+`clue_finder` (front camera only; submits locations 1 - 4). Topic names in both nodes are relative, so the first drone
 runs at the root and the second under `drone2`; `/clock` and `/score_tracker`
 are shared.
 
@@ -134,11 +120,8 @@ Route (x east, y north) and why:
 | Clue 2 (-5.16, 1.11 - 1.6), faces south | ride the west wall north at 0.5 m, stop when seen | front camera, ~25 deg from the side: the fir at (-5, 0.9) stands right in front of it |
 | Corner | on up the west wall to 0.5 m from the north wall | turn east here: both walls are in range before and after |
 | Clue 3 (-4.0, 1.67), faces west | east along the north wall (north of the fir at (-5, 1.8)), then down to 0.65 m in front of it | front camera, head on |
-| Clue 4 (-0.83, 0 - 0.63), faces north | back up to the north wall line, ride the north wall east (on the left) to 0.5 m from the cliff (the plateau's west face), turn to -115 deg and move south along the cliff (on the left) at 0.15 m/s | front camera, ~32 deg off its facing: stops when the board covers 1.5% of the image, turns to centre it, holds 3 s. Every metre has a range fix: y from the north wall and x from the cliff ahead, then x from the cliff beside. (`clue4_route:=slide` is the older way: a lane just south of the road loop, then sliding north with the right camera at -45 deg; ~3 m of it had no y fix) |
-| Clue 8 (0.9, 1.2, on the plateau at 1.86 m), faces east - *only with the clue 8 trip turned on (off by default)* | climb to 2.6 m on the clue 4 line (0.3 m above drone 1's 2.3, clear of the windsock hanging over the board from 2.27 m down), facing the board | from the west only its **back** is visible: a plain blue board, found with the board detector's banner check reversed (failing that, the windsock's red balls). The board is at a known place, so where its back appears in the image (direction, and how far below the camera's axis) gives the drone's position: a fix, as the estimate is typically 0.3 - 0.6 m off after the climb |
-| | an arc 1 m round the board by the south, facing it, to 45 deg off its face | its back, then its face, stay in view all the way, and every sighting corrects the position again: dead reckoning alone fell ~30% short over the plateau (the first version flew to a fixed viewing point and ended 1 m past it) |
-| | turn until the face is in view, centre it, move up to it until it covers 3% of the image (never closer than 0.6 m), hold 3 s | front camera, ~45 deg off its facing (like clue 4) |
-| End | | lands after clue 4, out of drone 1's way (with the clue 8 trip turned on: hovers at clue 8) |
+| Clue 4 (-0.83, 0 - 0.63), faces north | back up to the north wall line, ride the north wall east (on the left) to 0.5 m from the cliff (the plateau's west face), turn to -115 deg and move south along the cliff (on the left) at 0.15 m/s | front camera, ~32 deg off its facing: stops when the board covers 1.5% of the image, turns to centre it, holds 3 s. Every metre has a range fix: y from the north wall and x from the cliff ahead, then x from the cliff beside. |
+| End | | lands after clue 4, out of drone 1's way |
 
 Things the route is built around:
 
@@ -167,7 +150,6 @@ Things the route is built around:
 - A gust at liftoff can push a drone ~0.6 m, so drone 2 only takes off once
   drone 1 has ridden the south wall for 2 s (or after 5 s if drone 1 isn't
   running).
-- `clues_3_4:=false` (in a `flight_params` file) stops after clue 2.
 
 ## Clue boards
 
@@ -226,9 +208,6 @@ python3 -m venv --system-site-packages ~/clue_venv
 cd ~/2026_competition_ws/src/controller_pkg && ~/clue_venv/bin/python -m controller_pkg.train_clue_reader
 cd ~/2026_competition_ws && colcon build --packages-select controller_pkg
 ```
-
-`--model svm` trains the old SVM instead (no PyTorch needed); pass a model's path as
-`clue_finder`'s `clue_model` parameter to use it.
 
 `clue_finder` sends each reading to `/score_tracker` as soon as the board has left the view
 (`submit_clues`, on by default) with location = the clue type's number (SIZE 1, VICTIM 2,

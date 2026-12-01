@@ -81,7 +81,7 @@ import cv2
 import numpy as np
 import rclpy
 from cv_bridge import CvBridge
-from geometry_msgs.msg import PointStamped, PoseStamped, Twist, TwistStamped
+from geometry_msgs.msg import PointStamped, PoseStamped, Twist
 from rclpy.node import Node
 from rclpy.signals import SignalHandlerOptions
 from ros_gz_interfaces.msg import Altimeter
@@ -105,7 +105,7 @@ FRONT_RANGE_X = 0.16      # m, front range sensor offset from the centre (body x
 LEGS = [
     ('south wall', 0.0, 11.1),
     ('east wall', math.pi / 2.0, 4.8),
-    ('north wall', math.pi, 1.9),       # to the tunnel (only with tunnel_and_clue8)
+    ('north wall', math.pi, 1.9),       # to the tunnel
 ]
 # States in which the drone is high above the ground (ground clearance floor applies)
 HIGH_STATES = ('CLIMB', 'CROSS', 'CLUE8', 'CLUE8_HOLD', 'DONE')
@@ -226,7 +226,6 @@ class DroneWallRide(Node):
         self.declare_parameter('sensor_timeout', 0.3)       # s
         self.declare_parameter('contact_decay_tau', 1.0)    # s, wind estimate fades while touching a wall
         # Tunnel and clue 8 (see the module docstring)
-        self.declare_parameter('tunnel_and_clue8', True)
         self.declare_parameter('tunnel_wall_distance', 0.45)  # m from the north wall = the tunnel's line (y 2.3)
         self.declare_parameter('tunnel_altitude', 0.28)     # m, low enough to hit the arch's east face
         self.declare_parameter('tunnel_speed', 0.25)        # m/s, 0.08 once the tunnel is within 0.6 m
@@ -293,7 +292,6 @@ class DroneWallRide(Node):
         self.declare_parameter('clue8_look_time', 1.0)      # s at each heading
         self.declare_parameter('clue8_steer_rate', 0.18)    # rad/s turning toward it (keeps the flow working)
         self.declare_parameter('clue8_spin_min_area', 0.004)  # board fraction; clue 8 from the plateau is >= ~0.4%
-        self.declare_parameter('test_climb', False)         # testing: climb right after takeoff
         # Clue 6 visit (see the module docstring)
         self.declare_parameter('visit_clue6', True)
         self.declare_parameter('clue6_wall_distance', 1.04)  # m from the south wall = the board's line (y -1.71)
@@ -380,7 +378,6 @@ class DroneWallRide(Node):
         self.flow_min_isotropy = float(p('flow_min_isotropy'))
         self.sensor_timeout = float(p('sensor_timeout'))
         self.contact_decay_tau = float(p('contact_decay_tau'))
-        self.tunnel_and_clue8 = bool(p('tunnel_and_clue8'))
         self.tunnel_wall_distance = float(p('tunnel_wall_distance'))
         self.tunnel_altitude = float(p('tunnel_altitude'))
         self.tunnel_speed = float(p('tunnel_speed'))
@@ -421,7 +418,6 @@ class DroneWallRide(Node):
         self.clue8_look_since = None     # when the current look heading was reached
         self.clue8_yaw = math.pi
         self.clue8_search_start = 0.0
-        self.test_climb = bool(p('test_climb'))
         self.visit_clue6 = bool(p('visit_clue6'))
         self.clue6_wall_distance = float(p('clue6_wall_distance'))
         self.clue6_speed = float(p('clue6_speed'))
@@ -463,7 +459,6 @@ class DroneWallRide(Node):
         # linear.z = height used; angular.x = 0 none, 1 rejected (turning /
         # climbing), 2 used, 3 used across a lone edge only; angular.y = 1 if
         # the high (0.4 s baseline) estimator
-        self.flow_pub = self.create_publisher(TwistStamped, 'drone/flow', 10)
         self.state_pub = self.create_publisher(String, 'drone/state', 10)
         self.status_pub = self.create_publisher(String, 'drone/status', 1)
         self.create_subscription(Clock, '/clock', self.clock_callback, 1)
@@ -535,7 +530,7 @@ class DroneWallRide(Node):
         self.plateau_seen = False
         self.plateau_since = None       # over the plateau (continuously) since, during the clue 8 approach
         self.off_edge_since = None
-        self.legs = len(LEGS) if self.tunnel_and_clue8 else 2
+        self.legs = len(LEGS)
         self.last_flow = None            # (forward, left) m/s, last optical-flow measurement used
         self.flow_stats = [0, 0, 0, 0]      # down frames / flow measured / flow used / used across an edge only
 
@@ -635,13 +630,21 @@ class DroneWallRide(Node):
             self.imu_gaps += 1  # missed samples (100 Hz IMU); the step still integrates dt
         self.yaw_rate = msg.angular_velocity.z
         ax, ay = level_acceleration(msg)  # gravity leak from tilt removed
-        if not self.flying():
+        # During the takeoff, track motion and wind from the start: the takeoff
+        # commands no horizontal force until it's off the ground (so on the
+        # ground the IMU reads ~0 and the wind estimate learns ~0), and the
+        # moment it lifts, the wind pushes it (up to ~1 m/s^2 seen at 1 - 6 cm
+        # up: ignored, that carried the drone 0.6 m, once into the second drone)
+        taking_off = self.state == 'TAKEOFF'
+        if not self.flying() and not taking_off:
             self.vx = self.vy = 0.0
             self.disturbance = (0.0, 0.0)
             return
+        if taking_off and (self.altitude is None or self.altitude < 0.15):
+            ax, ay = clamp(ax, 3.0), clamp(ay, 3.0)   # a gust's size: a liftoff jolt isn't motion
         # Disturbance observer: what accelerated the drone that we didn't command
         # (wind, mostly), in the level body frame
-        if self.altitude is None or self.altitude < 0.15:
+        if not taking_off and (self.altitude is None or self.altitude < 0.15):
             # Still near the ground (ground contact is not wind)
             self.disturbance = tuple(0.9 * d for d in self.disturbance)
             self.yaw = wrap(self.yaw + self.yaw_rate * dt)
@@ -707,11 +710,6 @@ class DroneWallRide(Node):
             self.high_velocity_estimator.reset()
             estimator = self.velocity_estimator
         velocity = estimator.update(frame, stamp, h + DOWN_CAMERA_HEIGHT_OFFSET)
-        report = TwistStamped()
-        report.header = msg.header
-        report.twist.linear.x, report.twist.linear.y = velocity if velocity is not None else (math.nan, math.nan)
-        report.twist.linear.z = h + DOWN_CAMERA_HEIGHT_OFFSET
-        report.twist.angular.y = 1.0 if h > 1.0 else 0.0
         # Flow diagnostics: frames seen / with a measurement / used (logged by drone 2)
         self.flow_stats[0] += 1
         if velocity is not None:
@@ -721,11 +719,7 @@ class DroneWallRide(Node):
         max_vertical = self.flow_max_high_vertical_speed if h > 1.0 else self.flow_max_vertical_speed
         if (velocity is None or abs(self.yaw_rate) > self.flow_max_yaw_rate
                 or abs(self.vertical_speed) > max_vertical):
-            report.twist.angular.x = 0.0 if velocity is None else 1.0
-            self.flow_pub.publish(report)
             return
-        report.twist.angular.x = 2.0 if estimator.constraint is None else 3.0
-        self.flow_pub.publish(report)
         forward, left = velocity
         self.flow_stats[2] += 1
         self.last_flow = (forward, left)
@@ -1077,8 +1071,7 @@ class DroneWallRide(Node):
             # (Clue 1 is the second drone's, so no hover here for the front camera)
             if not self.takeoff_turning:
                 h = self.height_above_ground()
-                self.takeoff_turning = (not self.test_climb and h is not None
-                                        and h >= self.takeoff_turn_altitude)
+                self.takeoff_turning = h is not None and h >= self.takeoff_turn_altitude
             heading = LEGS[0][1] if self.takeoff_turning else START[2]
             airborne = (self.flying() and self.ground_altitude is not None and self.altitude is not None
                         and self.altitude >= self.ground_altitude + 0.04)
@@ -1101,12 +1094,7 @@ class DroneWallRide(Node):
             if a_forward is not None:
                 self.publish(a_forward, a_left, heading, dt)
             at_height = abs(self.altitude - self.altitude_target) < 0.05
-            if self.test_climb:
-                if self.settled(at_height, 0.5) or elapsed > 12.0:
-                    self.hold_point = (self.x, self.y)
-                    self.altitude_target = self.cruise_altitude
-                    self.set_state('CLIMB')
-            elif (at_height and abs(wrap(LEGS[0][1] - self.yaw)) < self.takeoff_ride_yaw) or elapsed > 12.0:
+            if (at_height and abs(wrap(LEGS[0][1] - self.yaw)) < self.takeoff_ride_yaw) or elapsed > 12.0:
                 # Straight into the ride: it finishes the turn and holds the wall distance
                 self.enter_ride()
         elif self.state == 'TURN':
@@ -1294,10 +1282,7 @@ class DroneWallRide(Node):
                     and self.sim_time - self.stop_pending_since > self.clue_wait):
                 self.get_logger().warn('No word from clue_finder, stopping the timer anyway')
                 self.stop_timer()
-            if self.tunnel_and_clue8:
-                self.hold(self.hold_point, self.clue8_yaw, dt)   # hover where clue 8 was read, facing it
-            else:
-                self.ride(dt)   # keep riding the last wall's corner: holds both wall distances
+            self.hold(self.hold_point, self.clue8_yaw, dt)   # hover where clue 8 was read, facing it
         self.watchdog()
 
     # ---------------------------------------------------------------- transitions

@@ -323,7 +323,7 @@ clue 8 `GOCX28RER6` and submitted it after drone 1's right answer. clue_finder n
 `min_submit_area` (drone 2: 1%) and `other_submitted_topic`: drone 1 announces what it
 submits on `drone/clue_submitted`, and drone 2 doesn't submit those. Then, since drone 1 reads
 clue 8 every run, **drone 2's clue 8 trip is switched off**: it lands after clue 4
-(`'clue8': False` and `submit_locations` [1, 2, 3, 4] in `drone2.launch.py`; the C8 code stays).
+(`submit_locations` [1, 2, 3, 4] in `drone2.launch.py`; the C8 code was later removed in the repo cleanup).
 
 **Result (25 runs, look-alike and random clue sets): 199/200 clues right** (the miss: before
 the held-back fallback). Timer **59 - 70 s** (mean ~63).

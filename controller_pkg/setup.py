@@ -31,12 +31,7 @@ setup(
     },
     entry_points={
         'console_scripts': [
-            'time_trial_controller = controller_pkg.time_trial_controller:main',
             'drone_teleop = controller_pkg.drone_teleop:main',
-            'drone_time_trial = controller_pkg.drone_time_trial:main',
-            'drone_road_follower = controller_pkg.drone_road_follower:main',
-            'drone_position_hold = controller_pkg.drone_position_hold:main',
-            'drone_sign_tour = controller_pkg.drone_sign_tour:main',
             'drone_wall_ride = controller_pkg.drone_wall_ride:main',
             'drone_west_ride = controller_pkg.drone_west_ride:main',
             'clue_finder = controller_pkg.clue_finder:main',

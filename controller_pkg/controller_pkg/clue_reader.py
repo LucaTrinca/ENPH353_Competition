@@ -20,8 +20,7 @@ instead of trusting contours alone:
   4. crop each character like the notebook (ink box + 4 px, 32 x 32) and
      classify it with the team notebook's CNN, trained on banners rendered
      exactly as the competition does and degraded to look like the drone
-     camera (train_clue_reader.py), run from ONNX with OpenCV. The older
-     HOG + SVM model still works (pass its .yml).
+     camera (train_clue_reader.py), run from ONNX with OpenCV.
 
 The clue type is always one of the competition's keywords, so it is snapped
 to the closest one.
@@ -39,8 +38,6 @@ CHARACTERS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'   # notebook label order (so
 KEYWORDS = ['SIZE', 'VICTIM', 'CRIME', 'TIME', 'PLACE', 'MOTIVE', 'WEAPON', 'BANDIT']
 CROP_SIZE = 32
 PAD = 4
-
-_HOG = cv2.HOGDescriptor((CROP_SIZE, CROP_SIZE), (16, 16), (8, 8), (8, 8), 9)
 
 
 def blueness(banner):
@@ -140,12 +137,6 @@ def crop_character(image, box):
     return cv2.resize(crop, (CROP_SIZE, CROP_SIZE), interpolation=cv2.INTER_AREA)
 
 
-def hog_features(crop):
-    """crop: 32 x 32 blueness (0..1 float). Returns a 1-D float32 feature vector."""
-    image = np.clip(crop * 255.0, 0, 255).astype(np.uint8)
-    return _HOG.compute(image).reshape(-1)
-
-
 def segment(banner):
     """Banner -> (ink image, [type slots], [value slots])."""
     ink = blueness(banner)
@@ -170,38 +161,25 @@ def snap_keyword(text):
 
 
 class ClueReader:
-    """Reads banners with the CNN (.onnx, default) or the older HOG + SVM (.yml)."""
+    """Reads banners with the character CNN (.onnx)."""
 
     def __init__(self, model_path=None):
         if model_path is None:
             model_path = default_model_path()
         self.model_path = model_path
-        self.kind = 'onnx' if model_path.endswith('.onnx') else 'svm'
-        if self.kind == 'onnx':
-            self.net = cv2.dnn.readNetFromONNX(model_path)
-        else:
-            self.svm = cv2.ml.SVM_load(model_path)
-            if self.svm.empty():
-                raise RuntimeError(f'Could not load the character model {model_path}')
+        self.net = cv2.dnn.readNetFromONNX(model_path)
 
     def classify(self, ink, boxes):
         """Characters and confidences (0..1) for a list of boxes."""
         if not boxes:
             return [], []
-        if self.kind == 'onnx':
-            # CNN (team notebook architecture, train_clue_reader.py): 32 x 32
-            # blueness crops (0..1), NCHW, softmax over CHARACTERS
-            batch = np.stack([crop_character(ink, b) for b in boxes]).astype(np.float32)[:, None]
-            self.net.setInput(batch)
-            probs = self.net.forward()
-            idx = probs.argmax(axis=1)
-            return [CHARACTERS[i] for i in idx], [float(probs[k, i]) for k, i in enumerate(idx)]
-        features = np.stack([hog_features(crop_character(ink, b)) for b in boxes]).astype(np.float32)
-        _, labels = self.svm.predict(features)
-        chars = [CHARACTERS[int(l)] for l in labels.ravel()]
-        # The multi-class SVM gives no probabilities; reliability comes from
-        # voting over frames (drone_wall_ride) and the keyword snap distance
-        return chars, [1.0] * len(chars)
+        # CNN (team notebook architecture, train_clue_reader.py): 32 x 32
+        # blueness crops (0..1), NCHW, softmax over CHARACTERS
+        batch = np.stack([crop_character(ink, b) for b in boxes]).astype(np.float32)[:, None]
+        self.net.setInput(batch)
+        probs = self.net.forward()
+        idx = probs.argmax(axis=1)
+        return [CHARACTERS[i] for i in idx], [float(probs[k, i]) for k, i in enumerate(idx)]
 
     def read_line(self, ink, slots):
         boxes = [s for s in slots if s is not None]

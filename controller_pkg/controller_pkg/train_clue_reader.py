@@ -12,9 +12,9 @@ it will see. Banners whose cut doesn't match the text (like the notebook's
 
 The default model is the team notebook's CNN, trained with PyTorch and
 exported to ONNX (the drone runs it with OpenCV's dnn module, no PyTorch
-needed). --model svm trains the older HOG + SVM instead.
+needed).
 
-Usage:  ros2 run controller_pkg train_clue_reader [--model cnn|svm] [--banners 3000] [--out PATH]
+Usage:  ros2 run controller_pkg train_clue_reader [--banners 3000] [--out PATH]
 """
 import argparse
 import os
@@ -24,13 +24,14 @@ import time
 
 import cv2
 import numpy as np
+from ament_index_python.packages import get_package_share_directory
 from PIL import Image, ImageDraw, ImageFont
 
 from controller_pkg import clue_reader as cr
 
 FONT = '/usr/share/fonts/truetype/ubuntu/UbuntuMono-R.ttf'
-BANNER = os.path.expanduser(
-    '~/2026_competition_ws/src/2026_competition/src/world_pkg/world/clueboard_scripts/clue_banner.png')
+# The competition's banner template (installed by the course's world_pkg)
+BANNER = os.path.join(get_package_share_directory('world_pkg'), 'world', 'clueboard_scripts', 'clue_banner.png')
 ALPHABET = string.ascii_uppercase + string.digits
 
 
@@ -118,21 +119,6 @@ def make_dataset(n_banners, seed):
     return np.array(crops, np.float32), np.array(labels, np.int32), kept, letters
 
 
-def hog(crops):
-    return np.stack([cr.hog_features(c) for c in crops]).astype(np.float32)
-
-
-def train_svm(x, y):
-    svm = cv2.ml.SVM_create()
-    svm.setType(cv2.ml.SVM_C_SVC)
-    svm.setKernel(cv2.ml.SVM_RBF)
-    svm.setC(10.0)
-    svm.setGamma(0.5)
-    svm.setTermCriteria((cv2.TERM_CRITERIA_MAX_ITER + cv2.TERM_CRITERIA_EPS, 2000, 1e-4))
-    svm.train(x, cv2.ml.ROW_SAMPLE, y)
-    return svm
-
-
 def train_cnn(x, y, xv, yv, out, epochs=25, seed=0):
     """The team notebook's CNN (Conv32-Pool-Conv64-Pool-Conv64-Dense128-Dropout),
     trained with PyTorch on blueness crops and exported to ONNX for cv2.dnn.
@@ -187,13 +173,11 @@ def train_cnn(x, y, xv, yv, out, epochs=25, seed=0):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     parser.add_argument('--banners', type=int, default=3000)
-    parser.add_argument('--model', choices=['cnn', 'svm'], default='cnn')
     parser.add_argument('--epochs', type=int, default=25)
     parser.add_argument('--out', default=None)
     args = parser.parse_args()
     if args.out is None:
-        args.out = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'models',
-                                'clue_chars_cnn.onnx' if args.model == 'cnn' else 'clue_chars_svm.yml')
+        args.out = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'models', 'clue_chars_cnn.onnx')
 
     t = time.time()
     x, y, kept, letters = make_dataset(args.banners, seed=1)
@@ -207,15 +191,8 @@ def main():
 
     t = time.time()
     os.makedirs(os.path.dirname(args.out), exist_ok=True)
-    if args.model == 'cnn':
-        acc = train_cnn(x, y, xv, yv, args.out, args.epochs)
-        print(f'CNN: validation character accuracy {acc:.4f} (trained in {time.time() - t:.0f} s)')
-    else:
-        svm = train_svm(hog(x), y)
-        _, pred = svm.predict(hog(xv))
-        acc = float(np.mean(pred.ravel().astype(int) == yv))
-        print(f'SVM: validation character accuracy {acc:.4f} (trained in {time.time() - t:.0f} s)')
-        svm.save(args.out)
+    acc = train_cnn(x, y, xv, yv, args.out, args.epochs)
+    print(f'CNN: validation character accuracy {acc:.4f} (trained in {time.time() - t:.0f} s)')
     print(f'saved {args.out}')
 
 

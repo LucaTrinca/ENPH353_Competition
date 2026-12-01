@@ -43,7 +43,7 @@ def generate_launch_description():
                 'team_id': 'TeamFizz',
                 'team_password': 'pass1234',
                 'show_cameras': True,
-                # '' = trained CNN (models/clue_chars_cnn.onnx); a .yml = older SVM
+                # '' = the trained CNN (models/clue_chars_cnn.onnx)
                 'clue_model': '',
                 # Send readings to /score_tracker (location = clue type number, SIZE 1 ... BANDIT 8)
                 'submit_clues': True,
@@ -51,8 +51,6 @@ def generate_launch_description():
                 # look-alike letters were misread (D0O8B QO as D0O8B QQQ at 1.2%)
                 'clue8_min_submit_area': 0.015,
                 'submit_held_back_at_end': True,     # ...unless no closer view comes
-                # Seconds between saved raw camera frames (0 = off)
-                'record_interval': 0.0,
                 'photo_dir': '~/drone_images',
             }],
         ),
