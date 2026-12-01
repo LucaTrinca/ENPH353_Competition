@@ -1,4 +1,4 @@
-"""Second drone: spawn it, bridge it and read clues 1 - 4 (west half of the arena), then clue 8.
+"""Second drone: spawn it, bridge it and read clues 1 - 4 (west half of the arena), then land.
 
 Start the competition simulation first (it spawns the first drone), then:
 
@@ -6,8 +6,8 @@ Start the competition simulation first (it spawns the first drone), then:
 
 Everything for this drone lives under the drone2 namespace. It spawns in the
 free respawn box (bottom-left), 0.72 m north-west of the first drone, never
-touches the competition timer and only submits clues 1 - 4 and 8 (the first
-drone goes for clue 8 too).
+touches the competition timer and only submits clues 1 - 4. (Its clue 8 trip is
+switched off - drone 1 reads clue 8 - see 'clue8' below.)
 """
 from pathlib import Path
 
@@ -39,6 +39,11 @@ def flight_controller(context):
                 'start_x': float(SPAWN['x']),
                 'start_y': float(SPAWN['y']),
                 'west_wall_distance': 0.5,
+                # Clue 8 is left to drone 1 (it reads it every run): land after clue 4.
+                # True = also fly to clue 8 from the west (the C8_ states)
+                'clue8': False,
+                # Drone 1 searches for a lost wall at 0.3 m/s; this drone as before
+                'wall_search_speed': 0.15,
                 # Clue 8 approach: stop when it covers 3% of the front image, hold 3 s
                 # (drone 1 reads it from further: 0.8%, 1.5 s)
                 'clue8_stop_area': 0.03,
@@ -106,9 +111,13 @@ def generate_launch_description():
                     'side_camera_states': ['TURN4', 'SLIDE', 'CLUE4_HOLD'],
                     # This drone's clues (the first drone submits 5 - 8; both go for 8).
                     # On the way to clue 8 only clue 8 (other boards are far away)
-                    'submit_locations': [1, 2, 3, 4, 8],
+                    'submit_locations': [1, 2, 3, 4],   # add 8 if 'clue8' is turned back on
                     'final_states': ['C8_CLIMB'],
                     'final_locations': [8],
+                    # Not over drone 1's submissions, and not from far views (the
+                    # 1280 x 960 camera reads boards from far away, often wrongly)
+                    'min_submit_area': 0.01,
+                    'other_submitted_topic': '/drone/clue_submitted',
                     # Clue 8 is found from behind: its back, or the windsock over it
                     'landmark_states': ['C8_FIND', 'C8_ARC', 'C8_SEARCH'],
                     # Every flying state of drone_west_ride (each board is read from

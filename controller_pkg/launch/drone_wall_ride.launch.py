@@ -47,6 +47,10 @@ def generate_launch_description():
                 'clue_model': '',
                 # Send readings to /score_tracker (location = clue type number, SIZE 1 ... BANDIT 8)
                 'submit_clues': True,
+                # Clue 8 only from a view of 1.5%+ of the front image: smaller views of
+                # look-alike letters were misread (D0O8B QO as D0O8B QQQ at 1.2%)
+                'clue8_min_submit_area': 0.015,
+                'submit_held_back_at_end': True,     # ...unless no closer view comes
                 # Seconds between saved raw camera frames (0 = off)
                 'record_interval': 0.0,
                 'photo_dir': '~/drone_images',

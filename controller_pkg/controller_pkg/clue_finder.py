@@ -40,12 +40,14 @@ The second drone finds clue 8 from behind with it.
 
 Once the controller has been in any of final_states, only final_locations are
 submitted (the second drone, on its way to clue 8, sees other boards from far
-away; a misread one must not overwrite its clues 1 - 4).
+away; a misread one must not overwrite its clues 1 - 4). Optionally
+(min_submit_area) a board seen only small isn't submitted, and
+(other_submitted_topic) neither is a clue the other drone already submitted.
 
 Topics: /left_camera/image_raw, /camera/image_raw, /right_camera/image_raw,
         /drone/state, /drone/status, /drone/pose_estimate (sub),
         /score_tracker, /drone/clues_flushed, /drone/board_bearing,
-        /drone/board_identified (pub).
+        /drone/board_identified, /drone/clue_submitted (pub).
 """
 import math
 import os
@@ -130,6 +132,18 @@ class ClueFinder(Node):
         self.declare_parameter('landmark_states', [''])     # states to look for a board's back / the windsock in
         self.declare_parameter('final_states', [''])        # after any of these, only final_locations are submitted
         self.declare_parameter('final_locations', [8])
+        # A board whose biggest view covers less than this isn't submitted (far,
+        # single-view reads are mostly wrong); 0 = off
+        self.declare_parameter('min_submit_area', 0.0)
+        # The same for clue 8 alone (the first drone reads clue 7 legitimately
+        # from ~0.7% side views, but clue 8 must be read up close)
+        self.declare_parameter('clue8_min_submit_area', 0.0)
+        # A reading held back for a small view is still submitted when the drone
+        # is done (flush), if nothing better was sent for that clue by then
+        self.declare_parameter('submit_held_back_at_end', False)
+        # The other drone's drone/clue_submitted topic: clue locations it has
+        # submitted aren't submitted by this one (so a worse read can't replace a good one)
+        self.declare_parameter('other_submitted_topic', '')
         self.declare_parameter('photo_dir', '~/drone_images')
 
         p = lambda name: self.get_parameter(name).value  # noqa: E731
@@ -150,6 +164,13 @@ class ClueFinder(Node):
         self.landmark_states = [s for s in p('landmark_states') if s]
         self.final_states = [s for s in p('final_states') if s]
         self.final_locations = [int(n) for n in p('final_locations')]
+        self.min_submit_area = float(p('min_submit_area'))
+        self.clue8_min_submit_area = float(p('clue8_min_submit_area'))
+        self.submit_held_back_at_end = bool(p('submit_held_back_at_end'))
+        self.held_back = {}     # location -> value read only from small views
+        self.other_read = set()
+        if p('other_submitted_topic'):
+            self.create_subscription(String, p('other_submitted_topic'), self.other_submitted_callback, 10)
         self.final = False
         self.latest_landmark = None
         self.folder = os.path.join(os.path.expanduser(p('photo_dir')),
@@ -171,6 +192,7 @@ class ClueFinder(Node):
         # Each board read: "camera,location,TYPE,VALUE" (the flight controller
         # uses known boards as landmarks)
         self.identified_pub = self.create_publisher(String, 'drone/board_identified', 10)
+        self.submitted_pub = self.create_publisher(String, 'drone/clue_submitted', 10)   # "location,value"
         self.landmark_pub = self.create_publisher(PointStamped, 'drone/landmark', 10)
         self.frames = {}            # camera -> latest message
         self.processed = {}         # camera -> stamp of the last frame processed
@@ -327,6 +349,15 @@ class ClueFinder(Node):
     def flush(self):
         for camera in list(self.events):
             self.save_board(camera, self.events.pop(camera))
+        if self.submit_held_back_at_end:
+            for location, value in self.held_back.items():
+                if location in self.submitted or location in self.other_read:
+                    continue
+                self.submitted[location] = value
+                msg = String(data=f'{self.team_id},{self.team_password},{location},{value}')
+                self.score_pub.publish(msg)
+                self.submitted_pub.publish(String(data=f'{location},{value}'))
+                self.get_logger().info(f'Clue {location}: no closer view - sending the far reading: {msg.data}')
         self.flushed = True
         self.get_logger().info(f'Clue boards captured: {len(self.boards)}')
         self.flushed_pub.publish(Empty())
@@ -441,12 +472,26 @@ class ClueFinder(Node):
                 self.get_logger().info(f'Clue {location} is not this drone\'s - not submitted')
             elif self.final and location not in self.final_locations:
                 self.get_logger().info(f'Clue {location}: only clue(s) {self.final_locations} now - not submitted')
+            elif location in self.other_read:
+                self.get_logger().info(f'Clue {location}: already submitted by the other drone - not submitted')
+            elif max(d.area_fraction for _, _, d in event['views']) < max(
+                    self.min_submit_area, self.clue8_min_submit_area if location == 8 else 0.0):
+                self.get_logger().info(f'Clue {location}: seen only from far away - not submitted'
+                                       + (' (yet)' if self.submit_held_back_at_end else ''))
+                self.held_back[location] = reading[1]
             elif self.submitted.get(location) != reading[1]:
                 self.submitted[location] = reading[1]
                 msg = String()
                 msg.data = f'{self.team_id},{self.team_password},{location},{reading[1]}'
                 self.score_pub.publish(msg)
                 self.get_logger().info(f'Sent to /score_tracker: {msg.data}')
+                self.submitted_pub.publish(String(data=f'{location},{reading[1]}'))
+
+    def other_submitted_callback(self, msg):
+        # "location,value" from the other drone's clue_finder
+        location = msg.data.split(',')[0]
+        if location.isdigit():
+            self.other_read.add(int(location))
 
     def write_table(self):
         with open(os.path.join(self.folder, 'clues_read.csv'), 'w') as table:

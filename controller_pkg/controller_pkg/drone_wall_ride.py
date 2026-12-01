@@ -192,7 +192,7 @@ class DroneWallRide(Node):
         self.declare_parameter('turn_yaw_rate', 0.9)        # rad/s
         self.declare_parameter('corner_gate', 0.6)          # fraction of a wall's length before the wall ahead counts
         self.declare_parameter('max_wall_range', 1.5)       # m, right range readings beyond this are ignored
-        self.declare_parameter('wall_search_speed', 0.15)   # m/s sideways toward the wall when it's lost
+        self.declare_parameter('wall_search_speed', 0.3)    # m/s sideways toward the wall when it's lost (was 0.15)
         # Gains and limits are accelerations (m/s^2 per unit of error)
         self.declare_parameter('wall_kp', 3.0)              # per m
         self.declare_parameter('wall_kd', 3.0)              # per m/s
@@ -264,10 +264,10 @@ class DroneWallRide(Node):
         # dead-reckoned cross falls short; it carries on west up to cross_overshoot)
         self.declare_parameter('plateau_confirm_time', 1.0)  # s
         self.declare_parameter('cross_overshoot', 1.0)      # m past the plateau point
-        self.declare_parameter('clue8_speed', 0.15)         # m/s west across the plateau, close to clue 8
-        self.declare_parameter('clue8_far_speed', 0.3)      # m/s while it covers less than clue8_near_area
+        self.declare_parameter('clue8_speed', 0.3)          # m/s toward clue 8 once it covers clue8_near_area (it stops ~1.4 m away)
+        self.declare_parameter('clue8_far_speed', 0.5)      # m/s while it covers less than clue8_near_area
         self.declare_parameter('clue8_near_area', 0.012)    # board fraction of the front image (slow down from here)
-        self.declare_parameter('clue8_lead', 0.4)           # m, furthest the moving point gets ahead of the drone
+        self.declare_parameter('clue8_lead', 0.5)           # m, furthest the moving point gets ahead of the drone
         # Stop once it's big enough to read reliably: 1.6% of the 1280 x 960 front
         # image (letters ~12 px), about where the plateau is reached. Look-alike
         # test words: at 1.2 - 1.3% D0O8B QO read right only sometimes (QQQ once),
@@ -1080,7 +1080,16 @@ class DroneWallRide(Node):
                 self.takeoff_turning = (not self.test_climb and h is not None
                                         and h >= self.takeoff_turn_altitude)
             heading = LEGS[0][1] if self.takeoff_turning else START[2]
-            if self.fresh(self.wall_time) and abs(wrap(LEGS[0][1] - self.yaw)) < 0.4:
+            airborne = (self.flying() and self.ground_altitude is not None and self.altitude is not None
+                        and self.altitude >= self.ground_altitude + 0.04)
+            if not airborne:
+                # Still on the ground, where the IMU's velocity is held at zero:
+                # any horizontal push here builds up speed the estimate never
+                # sees (holding the point 0.12 m north sent the drone north at
+                # ~0.7 m/s, unnoticed, 2 - 3 m from the wall). Lift straight up
+                self.publish(0.0, 0.0, heading, dt)
+                a_forward = None
+            elif self.fresh(self.wall_time) and abs(wrap(LEGS[0][1] - self.yaw)) < 0.4:
                 v_forward, v_left = self.body_velocity()
                 ex, ey = self.hold_point[0] - self.x, self.hold_point[1] - self.y
                 a_forward = (self.position_kp * (math.cos(self.yaw) * ex + math.sin(self.yaw) * ey)

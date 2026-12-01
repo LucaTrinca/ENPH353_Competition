@@ -196,15 +196,6 @@ are worth using for any change to how boards are read.
 Clue values are now at most **11 characters** (course rule). The banner template cuts a 12th
 character in half, so the reader can't be relied on for it; `random_clues.py` now makes 1 - 11.
 
-## Where it stands (changes 1 - 10)
-
-| | Baseline | Now |
-|---|---|---|
-| Timer | 106.6 s | **~61 s** (54.2 - 69.7) |
-| Takeoff to riding | ~5.7 s | 2.2 - 2.4 s |
-| East wall + 2 turns | ~16 s | ~9 s |
-| Tunnel to clue 8 read | ~34 s | ~14 s |
-
 ## 8. Higher-resolution front camera: read clue 8 where it's first seen
 
 **Change:** the front camera is now 1280 x 960 instead of 720 x 480 (same 60 deg width), on
@@ -307,22 +298,66 @@ Takeoff to clue 4 done **52 - 63 s** in 4 of 5 runs (was ~66 - 79). The turn sou
 read right only sometimes at 1.2 - 1.3%), and the clue 5 zone starts at estimated x -3.5
 (was -2.3): the estimate once lagged ~1.5 m and the zone began past clue 5.
 
+## 11. Takeoff drift, clue 8 submissions, drone 2 lands after clue 4
+
+**Takeoff drift (drone 1).** True poses showed drone 1 moving north at ~0.7 m/s during takeoff
+in *every* run, 2 - 3 m from the south wall after 4 - 5 s, while its estimate barely moved
+(3 runs in ~20 then missed clue 5). Until 4 - 5 cm up the IMU velocity is held at zero (the
+liftoff jolt isn't motion), but the takeoff was already pushing toward its point 0.12 m north:
+speed gained there is never seen (afterwards the IMU only senses changes, and the optical
+flow is off while turning, then finds little texture near the start). Now there's **no
+horizontal push until the drone is off the ground**, and a lost wall is searched for at
+**0.3 m/s** (was 0.15; drone 2 keeps 0.15). Over 15 runs since: within 0.3 m of the line in
+most, but still 1.4 - 2 m off in 4 (wind near the ground, uncorrected below 0.15 m, is the
+likely cause); clue 5 was read in all 15.
+
+**Clue 8 submissions.** Drone 1 approaches clue 8 at 0.5 / 0.3 m/s (was 0.3 / 0.15): it now
+stops ~1.4 m away, and the search took 7.6 s at the old speeds (now 2.5 - 5.2 s). It only
+submits clue 8 from a view of 1.5%+ of the image (`clue8_min_submit_area`): a 1.2% view
+was once submitted as `D0O8B QQQ` before the right reading 7 s later. A reading held back
+that way is still sent when the drone is done if nothing better came
+(`submit_held_back_at_end`; it once read clue 8 right at 1.4% and then lost the board).
+
+**Drone 2.** With the 1280 x 960 camera it read a far board (0.3% of the image, one view) as
+clue 8 `GOCX28RER6` and submitted it after drone 1's right answer. clue_finder now has
+`min_submit_area` (drone 2: 1%) and `other_submitted_topic`: drone 1 announces what it
+submits on `drone/clue_submitted`, and drone 2 doesn't submit those. Then, since drone 1 reads
+clue 8 every run, **drone 2's clue 8 trip is switched off**: it lands after clue 4
+(`'clue8': False` and `submit_locations` [1, 2, 3, 4] in `drone2.launch.py`; the C8 code stays).
+
+**Result (25 runs, look-alike and random clue sets): 199/200 clues right** (the miss: before
+the held-back fallback). Timer **59 - 70 s** (mean ~63).
+
+## Where it stands (changes 1 - 11)
+
+| | Baseline | Now |
+|---|---|---|
+| Timer | 106.6 s | **~63 s** (59 - 70) |
+| Takeoff to riding | ~5.7 s | 2.2 - 2.4 s |
+| East wall + 2 turns | ~16 s | ~9 s |
+| Tunnel to clue 8 read | ~34 s | ~14 s |
+
 ## Open issues found while testing (not fixed)
 
+- **Takeoff drift, what's left** (see step 11): 1.4 - 2 m in about 1 run in 4, and once drone 1
+  drifted 0.4 m west into the waiting drone 2 and sat against it for 4 s. Measuring the drift
+  during takeoff (the front range faces the north wall then) would be the next step.
 - **Takeoff into the south-west corner.** In 1 of the last 5 runs a gust at liftoff pushed
   drone 1 0.35 m west, into the corner of the west and south walls. Pinned there it didn't
   turn or move for 10 s, until the watchdog backed it out (~10 s lost).
 - **The cross still ends south of the plateau sometimes.** In ~5 of 15 runs (before and after
   change 7) the range sensor didn't confirm the plateau, because dead reckoning was ~0.6 m
   north of the truth. The clue 8 search still found the board, but took ~2 s longer.
-- **Bigger takeoff drift** (2 of ~15 runs, the main reliability problem now). In 1 run a gust carried drone 1 1.4 m north-east within 2 s of
+- *(Mostly fixed in step 11.)* **Bigger takeoff drift** (2 of ~15 runs before the fix). In 1 run a gust carried drone 1 1.4 m north-east within 2 s of
   liftoff, unnoticed by its estimate; it then rode the south wall ~1.9 m out (past the side
   sensors' 1.5 m range) and never saw clue 5. A search for the wall when the right sensor sees
   nothing (as drone 2 does) would catch this.
-- **Clue 4 behind the oak.** With clue 4 at y 0.46 - 0.52 (just south of the oak at
-  (-0.92, 0.92)), the cliff ride never sees it in about half the runs (6 of ~11, every batch
-  since the cliff route); elsewhere 95 of 97. A short look back north when nothing is seen by
-  y 0.3 might catch it.
+- *(Not a drone problem.)* **Clue 4 missed at y 0.46 - 0.52.** Not the oak: renders show the
+  board in clear view and detected from the cliff ride. In the test worlds the truck drives
+  toward its first waypoint (-2.0, 0.5) along y ~0.5, runs into a board standing in that lane
+  and stays pressed against it; recorded frames of a miss show the truck against the board,
+  which then isn't detected (about half the runs with the board there). The truck won't be
+  in the way in the competition.
 - **Drone 2 took clue 3's board for clue 2** in 1 run: right after clue 1 it saw a board ahead
   (clue 3's, 3.4% of the image) and stopped to face it, so the real clue 2 was never read.
 - **Clue 6 missed once** in 10 runs after a close-up clue 5 read (step-out right after
