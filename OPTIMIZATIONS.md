@@ -196,11 +196,11 @@ are worth using for any change to how boards are read.
 Clue values are now at most **11 characters** (course rule). The banner template cuts a 12th
 character in half, so the reader can't be relied on for it; `random_clues.py` now makes 1 - 11.
 
-## Where it stands (changes 1 - 9)
+## Where it stands (changes 1 - 10)
 
 | | Baseline | Now |
 |---|---|---|
-| Timer | 106.6 s | **~70 s** (63.3 - 74.3) |
+| Timer | 106.6 s | **~61 s** (54.2 - 69.7) |
 | Takeoff to riding | ~5.7 s | 2.2 - 2.4 s |
 | East wall + 2 turns | ~16 s | ~9 s |
 | Tunnel to clue 8 read | ~34 s | ~14 s |
@@ -246,6 +246,24 @@ image from 1.9 m out, clipped at its top-left corner at 1.6 m and off its left e
 **Result (5 runs: 3 look-alike clue sets, 2 random): 40/40 clues right**, drone 1 reading every
 hard clue 8 word itself. Timer **63.3 - 74.3 s (mean 69.8)**, from ~73 s. **Kept.**
 
+## 10. Faster over the river (clue 6 to the east corner)
+
+**Before:** from stepping out for clue 6 to the east corner took 13 - 17 s. It crept along clue
+6's line at 0.25 m/s (not moving forward at all until on the line), slid back to the wall at
+the board-reading speed (0.35 m/s), then rode to the corner at 0.8 m/s as if boards were still
+coming (7 - 8 s for the last ~3.8 m).
+
+**Change:** east at 0.2 m/s while stepping out (`clue6_step_speed`), 0.5 m/s along the line
+(`clue6_speed`; it stops ~2 m short of the board, so coasting a little only gives bigger views).
+After clue 6 there are no boards left on the south wall: back to the wall diagonally at
+0.8 m/s, then **1.5 m/s** to the corner (as on the east wall). The corner counts as reached
+within 0.12 m and 0.15 m/s for 0.3 s (was 0.08 m, 0.1 m/s, 0.5 s): arriving at 1.4 m/s in
+gusts, one run overshot to 0.30 m and the tighter check kept restarting for 8 s. The corner's
+position reset uses the measured ranges, so the slack costs no accuracy.
+
+**Result (5 + 5 runs, look-alike and random clue sets): 80/80 clues right.** Step-out to the
+corner **9.8 - 11.5 s** (was 13 - 17). Timer **54.2 - 69.7 s (mean ~61)**, from ~70 s. **Kept.**
+
 ## Drone 2: faster to the two corners
 
 **After clue 2** (up the west wall to the north-west corner): 0.8 m/s instead of 0.4
@@ -276,7 +294,7 @@ at the cliff), and no front-range x corrections more than 0.3 m off the estimate
 - **The cross still ends south of the plateau sometimes.** In ~5 of 15 runs (before and after
   change 7) the range sensor didn't confirm the plateau, because dead reckoning was ~0.6 m
   north of the truth. The clue 8 search still found the board, but took ~2 s longer.
-- **Bigger takeoff drift.** In 1 run a gust carried drone 1 1.4 m north-east within 2 s of
+- **Bigger takeoff drift** (2 of ~15 runs, the main reliability problem now). In 1 run a gust carried drone 1 1.4 m north-east within 2 s of
   liftoff, unnoticed by its estimate; it then rode the south wall ~1.9 m out (past the side
   sensors' 1.5 m range) and never saw clue 5. A search for the wall when the right sensor sees
   nothing (as drone 2 does) would catch this.

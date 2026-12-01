@@ -297,7 +297,8 @@ class DroneWallRide(Node):
         # Clue 6 visit (see the module docstring)
         self.declare_parameter('visit_clue6', True)
         self.declare_parameter('clue6_wall_distance', 1.04)  # m from the south wall = the board's line (y -1.71)
-        self.declare_parameter('clue6_speed', 0.25)         # m/s along the line
+        self.declare_parameter('clue6_speed', 0.5)          # m/s along the line (it stops ~2 m short of the board)
+        self.declare_parameter('clue6_step_speed', 0.2)     # m/s east while still stepping out onto the line
         # 1.2% of the 1280 x 960 front image: letters ~10.5 px (the same as clue 8's stop)
         self.declare_parameter('clue6_stop_area', 0.012)    # board fraction of the front image to stop at
         self.declare_parameter('clue6_dwell', 1.5)          # s held in front of the board
@@ -423,6 +424,7 @@ class DroneWallRide(Node):
         self.visit_clue6 = bool(p('visit_clue6'))
         self.clue6_wall_distance = float(p('clue6_wall_distance'))
         self.clue6_speed = float(p('clue6_speed'))
+        self.clue6_step_speed = float(p('clue6_step_speed'))
         self.clue6_stop_area = float(p('clue6_stop_area'))
         self.clue6_dwell = float(p('clue6_dwell'))
         self.clue6_timeout = float(p('clue6_timeout'))
@@ -951,8 +953,11 @@ class DroneWallRide(Node):
             # passed it 0.41 m from the wall and too high to see it
             on_line = (self.fresh(self.wall_time) and abs(self.wall[0] - wall_target) < 0.08
                        and self.altitude is not None and abs(self.altitude - self.clue5_altitude) < 0.04)
-        if self.leg == 1:
-            speed = self.east_wall_speed if on_line else self.cruise_speed    # (no boards to slow for)
+        # No boards left to read: the east wall, and the south wall after clue 6
+        # (moving back to the wall diagonally at fast_speed, then full speed)
+        boards_done = self.leg == 1 or (self.leg == 0 and self.clue6_phase == 'done')
+        if boards_done:
+            speed = self.east_wall_speed if on_line else self.fast_speed if self.leg == 0 else self.cruise_speed
         else:
             speed = self.fast_speed if on_line and not board_near else self.cruise_speed
         corner_seen = travelled > self.corner_gate * length and self.fresh(self.front_time)
@@ -998,7 +1003,7 @@ class DroneWallRide(Node):
             if self.clue6_phase == 'line':
                 # Slowly east along the line (once on it) until the board is big enough
                 on_line = self.fresh(self.wall_time) and abs(self.wall[0] - wall_target) < 0.15
-                speed = self.clue6_speed if on_line else 0.0
+                speed = self.clue6_speed if on_line else self.clue6_step_speed
                 a_forward = self.speed_kp * (speed - v_forward)
                 seen = (self.front_board_time is not None and self.sim_time - self.front_board_time < 1.0
                         and self.front_board_area >= self.clue6_stop_area)
@@ -1033,7 +1038,9 @@ class DroneWallRide(Node):
 
         if self.sim_time - self.state_start_time > length / self.cruise_speed + 30.0:
             self.get_logger().warn(f'{name}: no corner found after {travelled:.1f} m', once=True)
-        return self.settled(corner_seen and abs(error) < 0.08 and abs(v_forward) < 0.1, 0.5)
+        # (Loose enough that gusts don't keep restarting it: the corner's position
+        # reset uses the measured ranges, and the turn holds the next wall's distance)
+        return self.settled(corner_seen and abs(error) < 0.12 and abs(v_forward) < 0.15, 0.3)
 
     def control_loop(self):
         if self.sim_time is None:
