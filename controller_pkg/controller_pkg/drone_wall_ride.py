@@ -16,9 +16,10 @@ Route (the wall is always on the drone's right):
      touch point is known exactly (the tunnel's east face), so x and y are
      reset there. Clue 7 faces this approach, so the front camera reads it
      again, close up.
-  5. up and over to clue 8: back off into open air, climb gently (0.2 m/s;
-     optical flow over a 0.4 s baseline keeps working high up) to 2.3 m (altimeter; the
-     plateau is 1.82 m). From 1.0 m up (clear of the tunnel) it climbs and
+  5. up and over to clue 8: back off into open air, climbing from 0.2 m off
+     the tunnel (0.4 m/s up to 1.0 m, then 0.2 m/s so the optical flow over a
+     0.4 s baseline keeps working) to 2.3 m (altimeter; the plateau is
+     1.82 m). Once backed off and 1.0 m up (clear of the tunnel) it climbs and
      flies toward the plateau at once, staying east of its slope until
      nearly at 2.3 m. The cross ends once the downward range sensor has had
      the plateau under the drone for 1 s (the ground jumps up to ~0.5 m
@@ -181,6 +182,14 @@ class DroneWallRide(Node):
         # (clue_finder sees a board in view ~5 times a second, and its detections
         # rarely drop out for more than 0.5 s: long enough to bridge those)
         self.declare_parameter('board_slow_time', 0.6)      # s at cruise_speed after any camera last saw a board
+        # The east wall: nothing to slow down for (clue 7, seen far off from it,
+        # is read up close from the north wall), so as fast as it goes
+        self.declare_parameter('east_wall_speed', 1.5)      # m/s
+        self.declare_parameter('on_line_tolerance', 0.2)    # m off the wall line still counted as on it (fast)
+        # Corner turns: start riding the next wall within this of its direction
+        # (the ride finishes the turn), turning at up to turn_yaw_rate
+        self.declare_parameter('turn_ride_yaw', 0.3)        # rad
+        self.declare_parameter('turn_yaw_rate', 0.9)        # rad/s
         self.declare_parameter('corner_gate', 0.6)          # fraction of a wall's length before the wall ahead counts
         self.declare_parameter('max_wall_range', 1.5)       # m, right range readings beyond this are ignored
         self.declare_parameter('wall_search_speed', 0.15)   # m/s sideways toward the wall when it's lost
@@ -225,8 +234,16 @@ class DroneWallRide(Node):
         self.declare_parameter('tunnel_touch_x', 3.73)      # m, drone centre x when touching its east face
         self.declare_parameter('tunnel_timeout', 40.0)      # s on the north wall before giving up
         self.declare_parameter('cruise_altitude', 2.3)      # m above the start, crossing to the plateau
-        self.declare_parameter('high_climb_rate', 0.2)      # m/s, gentle so the optical flow keeps working
+        # Up to cross_climb_altitude the optical flow is ignored while climbing
+        # anyway (it allows only 0.15 m/s there), so climb quickly; above it,
+        # gently so the flow (0.4 s baseline) keeps working. (0.3 m/s above it
+        # was tried: the cross is no quicker - its horizontal speed sets its
+        # length - and dead reckoning drifted ~0.8 m south, missing clue 8)
+        self.declare_parameter('low_climb_rate', 0.4)       # m/s, below cross_climb_altitude
+        self.declare_parameter('high_climb_rate', 0.2)      # m/s, above it
         self.declare_parameter('flow_max_high_vertical_speed', 0.3)  # m/s, above 1 m (0.4 s baseline: a few % zoom)
+        # The climb starts during the back-off, once this far off the tunnel
+        self.declare_parameter('back_off_climb_distance', 0.2)  # m
         # Aim a little west of the plateau's middle (2.0): the dead-reckoned cross
         # tends to fall ~0.8 m short (the down camera sees ground at very
         # different depths here), and the approach to clue 8 is visual anyway
@@ -249,11 +266,28 @@ class DroneWallRide(Node):
         self.declare_parameter('cross_overshoot', 1.0)      # m past the plateau point
         self.declare_parameter('clue8_speed', 0.15)         # m/s west across the plateau, close to clue 8
         self.declare_parameter('clue8_far_speed', 0.3)      # m/s while it covers less than clue8_near_area
-        self.declare_parameter('clue8_near_area', 0.02)     # board fraction of the front image
+        self.declare_parameter('clue8_near_area', 0.006)    # board fraction of the front image (slow down from here)
         self.declare_parameter('clue8_lead', 0.4)           # m, furthest the moving point gets ahead of the drone
-        self.declare_parameter('clue8_stop_area', 0.03)     # board fraction of the front image to stop at
-        self.declare_parameter('clue8_dwell', 3.0)          # s held in front of it
-        self.declare_parameter('clue8_timeout', 30.0)       # s before giving up
+        # Stop once it's big enough to read reliably: letters ~8.6 px at 0.8% of the
+        # 1280 x 960 front image - as big as at 3% of the old 720 x 480 one, where
+        # every look-alike test word read right - so about where it's first seen.
+        # (At 720 x 480, 2% was tried: D0O8B QO read as D0O8B QQQ, O0DQ as O0QQ)
+        self.declare_parameter('clue8_stop_area', 0.008)    # board fraction of the front image to stop at
+        self.declare_parameter('clue8_dwell', 1.5)          # s held in front of it (~7 views for the reader)
+        self.declare_parameter('clue8_timeout', 30.0)       # s before giving up (after any spin)
+        # Not in view on reaching the plateau (the drone is often off its
+        # estimate, usually south, so the board is clockwise of west): look
+        # around in steps - turn quickly to each of these headings (deg
+        # clockwise of west; 30 = half the camera's view) and hold it
+        # clue8_look_time with the optical flow working again, until it's seen.
+        # (A slow continuous spin broke the high optical flow, whose 0.4 s
+        # baseline can't take the image rotating: the drone drifted 2.5 m.)
+        # Clue 8 faces east, so it can only be seen looking roughly west
+        self.declare_parameter('clue8_spin', True)
+        self.declare_parameter('clue8_look_deg', [30.0, 60.0, -30.0, -60.0])
+        self.declare_parameter('clue8_look_time', 1.0)      # s at each heading
+        self.declare_parameter('clue8_steer_rate', 0.18)    # rad/s turning toward it (keeps the flow working)
+        self.declare_parameter('clue8_spin_min_area', 0.004)  # board fraction; clue 8 from the plateau is >= ~0.4%
         self.declare_parameter('test_climb', False)         # testing: climb right after takeoff
         # Clue 6 visit (see the module docstring)
         self.declare_parameter('visit_clue6', True)
@@ -303,6 +337,10 @@ class DroneWallRide(Node):
         self.cruise_speed = float(p('cruise_speed'))
         self.fast_speed = max(self.cruise_speed, float(p('fast_speed')))
         self.board_slow_time = float(p('board_slow_time'))
+        self.east_wall_speed = float(p('east_wall_speed'))
+        self.on_line_tolerance = float(p('on_line_tolerance'))
+        self.turn_ride_yaw = float(p('turn_ride_yaw'))
+        self.turn_yaw_rate = float(p('turn_yaw_rate'))
         self.board_seen_time = None
         self.corner_gate = float(p('corner_gate'))
         self.max_wall_range = float(p('max_wall_range'))
@@ -343,6 +381,8 @@ class DroneWallRide(Node):
         self.tunnel_timeout = float(p('tunnel_timeout'))
         self.cruise_altitude = float(p('cruise_altitude'))
         self.high_climb_rate = float(p('high_climb_rate'))
+        self.low_climb_rate = float(p('low_climb_rate'))
+        self.back_off_climb_distance = float(p('back_off_climb_distance'))
         self.flow_max_high_vertical_speed = float(p('flow_max_high_vertical_speed'))
         self.plateau = (float(p('plateau_x')), float(p('plateau_y')))
         self.cross_speed = float(p('cross_speed'))
@@ -363,6 +403,15 @@ class DroneWallRide(Node):
         self.clue8_stop_area = float(p('clue8_stop_area'))
         self.clue8_dwell = float(p('clue8_dwell'))
         self.clue8_timeout = float(p('clue8_timeout'))
+        self.clue8_spin = bool(p('clue8_spin'))
+        self.clue8_look = [math.radians(a) for a in p('clue8_look_deg')]
+        self.clue8_look_time = float(p('clue8_look_time'))
+        self.clue8_steer_rate = float(p('clue8_steer_rate'))
+        self.clue8_spin_min_area = float(p('clue8_spin_min_area'))
+        self.clue8_spin_phase = None     # None (not looking around), else the index into clue8_look
+        self.clue8_look_since = None     # when the current look heading was reached
+        self.clue8_yaw = math.pi
+        self.clue8_search_start = 0.0
         self.test_climb = bool(p('test_climb'))
         self.visit_clue6 = bool(p('visit_clue6'))
         self.clue6_wall_distance = float(p('clue6_wall_distance'))
@@ -471,6 +520,7 @@ class DroneWallRide(Node):
         self.stall_since = None
         self.stall_front = None          # front range when the stall check last saw it shrink
         self.cross_start = None
+        self.back_off_from = None
         self.cross_since = None
         self.plateau_seen = False
         self.plateau_since = None       # over the plateau (continuously) since, during the clue 8 approach
@@ -786,7 +836,10 @@ class DroneWallRide(Node):
         a_forward -= self.disturbance[0]
         a_left -= self.disturbance[1]
         self.command_accel = (a_forward, a_left)
-        rate = self.high_climb_rate if self.state in ('CLIMB', 'CROSS') else self.max_climb_rate
+        if self.state in ('BACK_OFF', 'CLIMB', 'CROSS'):
+            rate = self.low_climb_rate if self.altitude < self.cross_climb_altitude else self.high_climb_rate
+        else:
+            rate = self.max_climb_rate
         self.altitude_setpoint += clamp(self.altitude_target - self.altitude_setpoint, rate * dt)
         # High up, never get closer to the ground than agl_floor (downward range)
         if (self.high() and self.fresh(self.range_time)
@@ -799,7 +852,10 @@ class DroneWallRide(Node):
         twist.linear.x = self.mass * a_forward
         twist.linear.y = self.mass * a_left
         twist.linear.z = self.mass * a_up
-        yaw_rate = self.takeoff_yaw_rate if self.state == 'TAKEOFF' else self.max_yaw_rate
+        yaw_rate = (self.takeoff_yaw_rate if self.state == 'TAKEOFF'
+                    else self.turn_yaw_rate if self.state == 'TURN'
+                    else self.clue8_steer_rate if self.state == 'CLUE8' and self.clue8_spin_phase is None
+                    else self.max_yaw_rate)
         twist.angular.z = clamp(self.yaw_kp * wrap(yaw_target - self.yaw), yaw_rate)
         self.cmd_pub.publish(twist)
 
@@ -851,6 +907,7 @@ class DroneWallRide(Node):
                 wall_target = self.clue6_wall_distance
 
         # Past clue 5: closer to the wall and lower (until just past where it's read)
+        in_zone = False
         if self.leg == 0 and self.state == 'RIDE':
             in_zone = (not visiting and self.clue5_zone[0] <= self.x <= self.clue5_zone[1]
                        and (self.clue5_read_x is None or self.x < self.clue5_read_x + 0.3))
@@ -877,8 +934,17 @@ class DroneWallRide(Node):
                       and self.sim_time - self.board_seen_time < self.board_slow_time)
         # Only fast once on the line (a leg starts close to the wall after the
         # turn, and after clue 6 the drone is still moving back to it)
-        on_line = self.fresh(self.wall_time) and abs(self.wall[0] - wall_target) < 0.12
-        speed = self.fast_speed if on_line and not board_near else self.cruise_speed
+        on_line = self.fresh(self.wall_time) and abs(self.wall[0] - wall_target) < self.on_line_tolerance
+        if in_zone:
+            # Fast past clue 5 only once really on its line and down at its
+            # height - riding fast while still getting there, the drone once
+            # passed it 0.41 m from the wall and too high to see it
+            on_line = (self.fresh(self.wall_time) and abs(self.wall[0] - wall_target) < 0.08
+                       and self.altitude is not None and abs(self.altitude - self.clue5_altitude) < 0.04)
+        if self.leg == 1:
+            speed = self.east_wall_speed if on_line else self.cruise_speed    # (no boards to slow for)
+        else:
+            speed = self.fast_speed if on_line and not board_near else self.cruise_speed
         corner_seen = travelled > self.corner_gate * length and self.fresh(self.front_time)
         error = 0.0
         if corner_seen:
@@ -1029,7 +1095,8 @@ class DroneWallRide(Node):
                 self.publish(-self.position_kd * v_forward, a_left, heading, dt)
             else:
                 self.hold(self.hold_point, heading, dt)
-            if self.settled(abs(wrap(heading - self.yaw)) < 0.05, 0.5) or elapsed > 10.0:
+            if abs(wrap(heading - self.yaw)) < self.turn_ride_yaw or elapsed > 10.0:
+                # (Riding finishes the turn: the ride holds the wall's direction)
                 self.enter_ride()
         elif self.state == 'RIDE':
             if self.ride(dt):
@@ -1046,9 +1113,17 @@ class DroneWallRide(Node):
         # high-state timeouts use the time since their own state began)
         elapsed = self.sim_time - self.state_start_time
         if self.state == 'BACK_OFF':
+            # Back off and climb at once: the climb starts once clear of the
+            # tunnel and wall (pressed against them, friction can stall it). At
+            # the back-off point and high enough, straight on to the cross
             self.hold(self.hold_point, math.pi, dt)
-            if self.settled(math.hypot(self.hold_point[0] - self.x, self.hold_point[1] - self.y) < 0.08,
-                            0.5) or elapsed > 6.0:
+            if (self.back_off_from is None or math.hypot(self.x - self.back_off_from[0], self.y - self.back_off_from[1])
+                    > self.back_off_climb_distance):
+                self.altitude_target = self.cruise_altitude
+            near = math.hypot(self.hold_point[0] - self.x, self.hold_point[1] - self.y) < 0.15
+            if near and self.altitude >= self.cross_climb_altitude:
+                self.enter_cross()
+            elif self.settled(near, 0.5) or elapsed > 6.0:
                 self.enter_climb()
         elif self.state == 'CLIMB':
             # Straight up in open air, in front of the tunnel, until high enough
@@ -1087,15 +1162,48 @@ class DroneWallRide(Node):
                     self.get_logger().info(f'Cross: plateau reached {math.hypot(tx - self.x, ty - self.y):.2f} m '
                                            f'past the dead-reckoned plateau point')
                 self.enter_clue8()
+        elif self.state == 'CLUE8' and self.clue8_spin_phase is not None:
+            # Looking around for clue 8 in steps, holding position
+            seen = (self.front_board_time is not None and self.sim_time - self.front_board_time < 0.3
+                    and self.front_board_area >= self.clue8_spin_min_area)
+            target = wrap(math.pi - self.clue8_look[self.clue8_spin_phase])
+            if seen and abs(self.yaw_rate) < 0.3:
+                self.clue8_yaw = wrap(self.yaw - self.front_board_bearing)
+                self.get_logger().info(f'Clue 8: seen looking around ({self.front_board_area * 100:.1f}% of the '
+                                       f'front image) - heading {math.degrees(self.clue8_yaw):+.0f} deg toward it')
+                self.end_clue8_spin()
+            else:
+                if self.clue8_look_since is None and abs(wrap(target - self.yaw)) < 0.05:
+                    self.clue8_look_since = self.sim_time
+                if (self.clue8_look_since is not None
+                        and self.sim_time - self.clue8_look_since >= self.clue8_look_time):
+                    self.clue8_spin_phase += 1
+                    self.clue8_look_since = None
+                    if self.clue8_spin_phase >= len(self.clue8_look):
+                        self.get_logger().warn('Clue 8: not seen looking around - searching west')
+                        self.clue8_yaw = math.pi
+                        self.end_clue8_spin()
+                if self.clue8_spin_phase is not None:
+                    target = wrap(math.pi - self.clue8_look[self.clue8_spin_phase])
+                self.hold(self.clue8_point, target, dt)
+            if self.clue8_spin_phase is not None and elapsed > 20.0:
+                self.get_logger().warn('Clue 8: looking around timed out - searching west')
+                self.clue8_yaw = math.pi
+                self.end_clue8_spin()
         elif self.state == 'CLUE8':
-            # West across the plateau, centring clue 8 in the front camera: hold a
-            # point that moves that way (a plain speed loop at these low speeds
-            # has too little push against the gusts, and stalls for seconds at
-            # the plateau's edge). Quicker while the board is still small
+            # Toward clue 8, centring it in the front camera by turning to face
+            # it: hold a point that moves that way (a plain speed loop at these
+            # low speeds has too little push against the gusts, and stalls for
+            # seconds at the plateau's edge). Quicker while the board is still
+            # small. (Facing west and sliding sideways instead lost the board
+            # off the image's edge when the drone was well off its estimate)
             seen = self.front_board_time is not None and self.sim_time - self.front_board_time < 1.0
             near = seen and self.front_board_area >= self.clue8_near_area
             v_forward = self.clue8_speed if near else self.clue8_far_speed
-            v_left = clamp(-0.8 * self.front_board_bearing, 0.15) if seen else 0.0
+            v_left = 0.0
+            if seen and self.sim_time - self.front_board_time < 0.3:
+                self.clue8_yaw = wrap(self.yaw - self.front_board_bearing)
+            elapsed = self.sim_time - self.clue8_search_start
             c, s = math.cos(self.yaw), math.sin(self.yaw)
             px = self.clue8_point[0] + (c * v_forward - s * v_left) * dt
             py = self.clue8_point[1] + (s * v_forward + c * v_left) * dt
@@ -1104,7 +1212,7 @@ class DroneWallRide(Node):
                 px = self.x + (px - self.x) * self.clue8_lead / lead
                 py = self.y + (py - self.y) * self.clue8_lead / lead
             self.clue8_point = (px, py)
-            self.hold(self.clue8_point, math.pi, dt)
+            self.hold(self.clue8_point, self.clue8_yaw, dt)
             # The plateau's west edge (clue 8 stands near it): over the plateau for
             # 3 s, then the ground drops away for 0.5 s. (At an edge the range
             # sensor flickers between the two heights, so neither is instant.)
@@ -1132,7 +1240,8 @@ class DroneWallRide(Node):
                 self.set_state('CLUE8_HOLD')
         elif self.state == 'CLUE8_HOLD':
             v_forward, v_left = self.body_velocity()
-            self.publish(-self.position_kd * v_forward, -self.position_kd * v_left, math.pi, dt)
+            # Keep facing the board (the approach may have turned the drone off west)
+            self.publish(-self.position_kd * v_forward, -self.position_kd * v_left, self.clue8_yaw, dt)
             if elapsed >= self.clue8_dwell:
                 self.hold_point = (self.x, self.y)
                 # clue_finder reads and submits the boards still in view, then
@@ -1151,7 +1260,7 @@ class DroneWallRide(Node):
                 self.get_logger().warn('No word from clue_finder, stopping the timer anyway')
                 self.stop_timer()
             if self.tunnel_and_clue8:
-                self.hold(self.hold_point, math.pi, dt)   # hover where clue 8 was read
+                self.hold(self.hold_point, self.clue8_yaw, dt)   # hover where clue 8 was read, facing it
             else:
                 self.ride(dt)   # keep riding the last wall's corner: holds both wall distances
         self.watchdog()
@@ -1188,6 +1297,7 @@ class DroneWallRide(Node):
             # tunnel) and 0.5 m south (off the north wall) - pressed against a
             # wall, its friction can stall the climb
             self.hold_point = (self.x + 0.5, self.y - 0.5)
+            self.back_off_from = (self.x, self.y)
             self.set_state('BACK_OFF')
         elif self.leg + 1 < self.legs:
             self.leg += 1
@@ -1213,7 +1323,20 @@ class DroneWallRide(Node):
     def enter_clue8(self):
         self.plateau_since = self.off_edge_since = None
         self.clue8_point = (self.x, self.y)
+        self.clue8_yaw = math.pi
+        self.clue8_search_start = self.sim_time
+        seen = (self.front_board_time is not None and self.sim_time - self.front_board_time < 0.5
+                and self.front_board_area >= self.clue8_spin_min_area)
+        self.clue8_spin_phase = 0 if self.clue8_spin and self.clue8_look and not seen else None
+        self.clue8_look_since = None
         self.set_state('CLUE8')
+        if self.clue8_spin_phase is not None:
+            self.get_logger().info('Clue 8: not in view - looking around for it (clockwise first)')
+
+    def end_clue8_spin(self):
+        self.clue8_spin_phase = None
+        self.clue8_point = (self.x, self.y)
+        self.clue8_search_start = self.sim_time
 
     def enter_ride(self):
         self.leg_start = (self.x, self.y)

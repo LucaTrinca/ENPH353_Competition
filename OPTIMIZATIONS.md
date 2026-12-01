@@ -141,7 +141,126 @@ motion), and the takeoff holds a point instead of only damping its speed.
 **Result (5 runs): 40/40 clues right**, clue 5 included at y -1.81 and -1.74; timer 85.8 - 95.6 s;
 takeoff to riding 1.1 - 2.3 s.
 
+## 6. Full speed down the east wall, quicker corner turns
+
+**East wall.** It has no boards for drone 1 to read, so it no longer slows down for boards in
+view. Once on its line (within 0.2 m of the wall distance, was tighter) it rides at
+**1.5 m/s**. (`east_wall_speed` 1.5, `on_line_tolerance` 0.2)
+
+**Turns.** The ride now takes over once the heading is within 0.3 rad of the new wall
+(it finishes the turn while moving) instead of settling within 0.05 rad, and turns at
+0.9 rad/s. (`turn_ride_yaw` 0.3, `turn_yaw_rate` 0.9)
+
+**Problem found and fixed:** in the first batch, clue 5 was missed once: the wider on-line
+tolerance let the drone hurry through the clue 5 zone before it had settled close to the
+wall and low. In the clue 5 zone "on its line" now needs to be within 0.08 m of 0.32 m and
+within 0.04 m of 0.25 m up.
+
+**Result (5 + 5 runs):** east wall **5.6 - 7.6 s** (was 9.1 - 13.5), each turn **1.5 - 1.6 s**
+(was 3.3 - 3.4), timer 81.5 - 95.0 s (mean ~85). With clue 5 at its worst-case place
+(y -1.84) in all 5 runs after the fix, clue 5 was read every time. **Kept.**
+
+## 7. Climb while backing off from the tunnel
+
+**Before:** after touching the tunnel, back off 0.5 m east and 0.5 m south and settle (3 - 6 s),
+then climb straight up to 1.0 m at 0.2 m/s (~4 s), then start the cross.
+
+**Change:** the climb starts during the back-off, once the drone is 0.2 m off the tunnel
+(pressed against it, friction can stall the climb). Below 1.0 m it climbs at **0.4 m/s**: the
+optical flow isn't used while climbing at that height anyway (its limit there is 0.15 m/s).
+If it reaches the back-off point already 1.0 m up, it goes straight into the cross.
+(`low_climb_rate` 0.4, `back_off_climb_distance` 0.2)
+
+**Tried and dropped: climbing faster above 1.0 m** (0.3 m/s instead of 0.2, with the flow's
+limit raised to match). The cross took no less time, because its horizontal speed
+(0.3 m/s) sets how long it takes, and dead reckoning drifted ~0.8 m south during it.
+The range sensor then didn't find the plateau in 4 of 5 runs, the clue 8 search flew past
+the board, and drone 1 read clue 8 in only 2 of 5 runs. `high_climb_rate` stays 0.2.
+
+**Result (5 runs):** back-off + climb **2.8 - 3.6 s** (was 7.0 - 10.1), **about −5 s**. The
+separate climb step was skipped in 4 of 5 runs. Drone 1 read clue 8 in all 5. Timer
+75.5 - 92.9 s (mean 82.0); 75.5 - 86.9 s (mean 79.2) leaving out one run that lost ~10 s at
+takeoff (see below). 39/40 clues (drone 2 missed clue 4 once). **Kept.**
+
+## Tried, not kept: reading clue 8 from further away
+
+Stopping the clue 8 approach at 2% of the image instead of 3% (about 1.3 m from the board
+instead of 1.0 m) with a 1.5 s hold instead of 3 s saved ~5 s (timers down to 70 - 71 s).
+Shrunk test images suggested 2% was enough (letters ~6.5 px; 34/34 right from 1.5% up), and
+ordinary words did read right in flight. But with look-alike characters the reads went wrong:
+`D0O8B QO` read as `D0O8B QQQ`, `O0DQ 8B8B` as `O0QQ 8B8B`. The same clue sets at 3% read right
+(views of `O0DQ 8B8B` at 1.7% read as garbage). A wrong clue 8 costs more than 5 s, so 3% and
+3 s stay. Test clue sets with look-alike characters (0/O/D/Q, 8/B, 1/I/L, 5/S, 2/Z, M/N/W/V)
+are worth using for any change to how boards are read.
+
+Clue values are now at most **11 characters** (course rule). The banner template cuts a 12th
+character in half, so the reader can't be relied on for it; `random_clues.py` now makes 1 - 11.
+
+## Where it stands (changes 1 - 8)
+
+| | Baseline | Now |
+|---|---|---|
+| Timer | 106.6 s | **~73 s** (65.3 - 77.6) |
+| Takeoff to riding | ~5.7 s | 2.2 - 2.4 s |
+| East wall + 2 turns | ~16 s | ~9 s |
+| Tunnel to clue 8 read | ~34 s | ~14 s |
+
+## 8. Higher-resolution front camera: read clue 8 where it's first seen
+
+**Change:** the front camera is now 1280 x 960 instead of 720 x 480 (same 60 deg width), on
+both drones. Letters come out 1.78x bigger, and the 4:3 image sees ~3 deg higher (clue 8
+stays in view from ~2.4 m instead of ~1.8 m). Drone 1 now stops for clue 8 when it covers
+**0.8%** of the image (letters ~8.6 px, as big as at the old 3% stop) and holds **1.5 s**
+instead of 3. That is about where the board is first seen, so in practice it stops as soon as it
+reaches the plateau. Drone 2 keeps 3% and 3 s (set in `drone2.launch.py`); its clue 8 position
+fix now uses the new image size. (`clue8_stop_area` 0.008, `clue8_near_area` 0.006,
+`clue8_dwell` 1.5)
+
+**Result (5 runs: the 3 look-alike clue sets and 2 random ones): 40/40 clues right.** Every
+clue 8 read with 100% of the vote, at 1.2 - 1.6% of the image: `D0O8B QO`, `O0DQ 8B8B` and
+`MNWM 1I5S Z` included, which the 2% stop at 720 x 480 got wrong. The clue 8 search took
+**~0.05 s** (it already had the board big enough on arriving; once it had to look around for
+1 s), against 5 - 8 s. Timer **65.3 - 77.6 s (mean 73.3)**. The cameras still ran at 4.2 - 4.8
+frames a second (5 asked). **Kept.**
+
+## Drone 2: faster to the two corners
+
+**After clue 2** (up the west wall to the north-west corner): 0.8 m/s instead of 0.4
+(`corner_speed`), easing into the stop faster (speed = 1.2 x distance left instead of 0.8,
+`stop_gain`). The stop is measured by the front range on the north wall, so it's as exact as
+before. **3.6 - 7.2 s** (was 5.9 - 8.9; it depends on where clue 2 is).
+
+**After clue 3**: the short hop back to the north wall line now ends 0.25 m short of it
+(`back_north_tolerance`; clue 3's board is behind by then and the north ride's wall holding
+does the rest): **2.0 - 2.3 s** (was 3.0 - 3.4). East along the north wall to the cliff at
+1.0 m/s instead of 0.5 (`north_ride_speed`): **5.1 - 5.6 s** (was 9.6 - 10).
+
+**Problem found and fixed:** braking from 1 m/s with the faster ease-in overshot the cliff in
+2 of 5 runs. The cliff face is sloped: pressed against it, the front sensor sees over its top
+(~3.7 m), so the drone pushed on into it (one watchdog recovery; one 30 s timeout, its x
+estimate dragged 2.6 m west by the same reading). Now: gentler braking at the cliff only
+(`cliff_stop_gain` 0.8), a latch (been within 0.25 m of the stop, then the reading jumps far =
+at the cliff), and no front-range x corrections more than 0.3 m off the estimate once there.
+
+**Result (5 runs after the fix):** no overshoots or recoveries on the route; drone 2 about
+**7 s quicker** to clue 4.
+
 ## Open issues found while testing (not fixed)
+
+- **Takeoff into the south-west corner.** In 1 of the last 5 runs a gust at liftoff pushed
+  drone 1 0.35 m west, into the corner of the west and south walls. Pinned there it didn't
+  turn or move for 10 s, until the watchdog backed it out (~10 s lost).
+- **The cross still ends south of the plateau sometimes.** In ~5 of 15 runs (before and after
+  change 7) the range sensor didn't confirm the plateau, because dead reckoning was ~0.6 m
+  north of the truth. The clue 8 search still found the board, but took ~2 s longer.
+- **Bigger takeoff drift.** In 1 run a gust carried drone 1 1.4 m north-east within 2 s of
+  liftoff, unnoticed by its estimate; it then rode the south wall ~1.9 m out (past the side
+  sensors' 1.5 m range) and never saw clue 5. A search for the wall when the right sensor sees
+  nothing (as drone 2 does) would catch this.
+- **Drone 2 took clue 3's board for clue 2** in 1 run: right after clue 1 it saw a board ahead
+  (clue 3's, 3.4% of the image) and stopped to face it, so the real clue 2 was never read.
+- **Clue 6 missed once** in 10 runs after a close-up clue 5 read (step-out right after
+  clue 5, board at x 3.12).
 
 - *(Fixed in step 5.)* **Clue 5 is missed when its board is placed close to the wall.** If the board ends up less
   than ~0.62 m from the drone's wall line (board y below about −1.75, depending on the

@@ -10,7 +10,7 @@ Then start the simulation with the generator reading it instead of the course UR
 
 The file has the course URL's format: the 8 clue types on the first line, their
 values on the second. The types stay the standard ones (the score tracker and
-the boards' order depend on them); the values are random: 1 - 12 characters
+the boards' order depend on them); the values are random: 1 - 11 characters
 from A-Z and 0-9, with up to 2 single spaces between words.
 """
 import argparse
@@ -20,7 +20,7 @@ from pathlib import Path
 TYPES = ['SIZE', 'VICTIM', 'CRIME', 'TIME', 'PLACE', 'MOTIVE', 'WEAPON', 'BANDIT']
 LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
 DIGITS = '0123456789'
-MAX_LENGTH = 12
+MAX_LENGTH = 11   # the course maximum (was 12)
 
 
 def random_word(length):

@@ -39,6 +39,10 @@ def flight_controller(context):
                 'start_x': float(SPAWN['x']),
                 'start_y': float(SPAWN['y']),
                 'west_wall_distance': 0.5,
+                # Clue 8 approach: stop when it covers 3% of the front image, hold 3 s
+                # (drone 1 reads it from further: 0.8%, 1.5 s)
+                'clue8_stop_area': 0.03,
+                'clue8_dwell': 3.0,
                 # The west half is flat paint and straight road edges: a wider
                 # view of the ground has more to track, and along a lone edge
                 # only the motion across it is measured

@@ -120,8 +120,9 @@ ROUTE_STATES = ('TO_CORNER', 'TURN_EAST') + tuple(LEGS) + ('CLUE3', 'TURN4', 'SL
 CLUE8 = (0.9, 1.2)          # board centre, faces east (+x)
 CLUE8_Z = 1.86              # board centre height
 CLUE8_SIZE = 0.2 * 0.16     # board face (and back), m^2
-FRONT_FOCAL = 360.0 / math.tan(math.radians(30.0))   # px, front camera (720 px wide, 60 deg)
-FRONT_PIXELS = 720 * 480
+FRONT_WIDTH, FRONT_HEIGHT = 1280, 960                 # px, front camera (drone_gazebo.xacro)
+FRONT_FOCAL = (FRONT_WIDTH / 2.0) / math.tan(math.radians(30.0))   # px (60 deg wide)
+FRONT_PIXELS = FRONT_WIDTH * FRONT_HEIGHT
 FRONT_CAMERA_X = 0.15       # front camera, ahead of the drone's centre (drone.urdf.xacro)
 FRONT_CAMERA_Z = 0.04       # and above it
 FRONT_CAMERA_PITCH = 0.6    # rad, down
@@ -189,7 +190,7 @@ class DroneWestRide(DroneWallRide):
         self.declare_parameter('face_timeout', 6.0)         # s to turn toward a board
         # Take off only once the first drone has left the spawn box (a gust at
         # liftoff can push either drone 0.5 m): its state RIDE for this long
-        self.declare_parameter('drone1_clear_time', 6.0)    # s
+        self.declare_parameter('drone1_clear_time', 2.0)    # s (drone 1 is ~1.5 m away by then)
         self.declare_parameter('drone1_wait', 5.0)          # s without word from drone 1: go anyway
         self.declare_parameter('drone1_state_topic', '/drone/state')
         self.declare_parameter('clue2_dwell', 3.0)          # s in front of clue 2
@@ -198,6 +199,17 @@ class DroneWestRide(DroneWallRide):
         self.declare_parameter('leg_speed', 0.4)            # m/s on the point-to-point legs
         self.declare_parameter('bottom_speed', 0.5)         # m/s along the lane south of the loop
         self.declare_parameter('corner_front', 0.5)         # m to the north wall in the north-west corner (y 2.25)
+        self.declare_parameter('corner_speed', 0.8)         # m/s up the west wall to that corner (after clue 2)
+        # Easing into the two range-measured stops (the north-west corner, the
+        # cliff): speed = this x distance left (drone 1's corners use 0.8)
+        self.declare_parameter('stop_gain', 1.2)            # m/s per m
+        # The cliff needs gentler braking: overshooting it, the front sensor sees
+        # over the sloped face (reads ~3.7 m) and the drone pushes on into it
+        self.declare_parameter('cliff_stop_gain', 0.8)      # m/s per m
+        # BACK_NORTH (clue 3 -> the north wall line) ends this close to the line
+        # - clue 3's board is well behind by then, and the north ride's wall
+        # holding takes it the rest of the way
+        self.declare_parameter('back_north_tolerance', 0.25)  # m
         self.declare_parameter('north_lane_end_x', -4.65)   # along the north wall to above clue 3's viewing point
         self.declare_parameter('north_lane_end_y', 2.25)
         self.declare_parameter('clue3_view_x', -4.65)       # 0.65 m west of clue 3 (-4.0, 1.67)
@@ -216,7 +228,7 @@ class DroneWestRide(DroneWallRide):
         # even with the board at its northernmost (y 0.63)
         # The cliff route to clue 4 (clue4_route 'cliff'; 'slide' = the older lane + slide)
         self.declare_parameter('clue4_route', 'cliff')
-        self.declare_parameter('north_ride_speed', 0.5)     # m/s east along the north wall
+        self.declare_parameter('north_ride_speed', 1.0)     # m/s east along the north wall
         self.declare_parameter('cliff_distance', 0.5)       # m from the cliff (front range, then left range)
         self.declare_parameter('cliff_heading_deg', -115.0)  # facing while moving south: clue 4 in the front image
         self.declare_parameter('cliff_speed', 0.15)         # m/s south along the cliff
@@ -249,7 +261,8 @@ class DroneWestRide(DroneWallRide):
         self.declare_parameter('clue8_max_image_y', 0.2)    # (pixel - centre) / focal, below the centre
         self.declare_parameter('clue8_approach_speed', 0.12)  # m/s
         self.declare_parameter('clue8_search_timeout', 25.0)  # s turning to find its face
-        # (clue8_stop_area 0.03 and clue8_dwell 3 s: the first drone's parameters, shared)
+        # (clue8_stop_area and clue8_dwell: the first drone's parameters, shared; drone2.launch.py
+        # sets this drone's: 0.03 and 3 s)
         p = lambda name: self.get_parameter(name).value  # noqa: E731
         self.x, self.y, self.yaw = float(p('start_x')), float(p('start_y')), NORTH
         self.leg_start = self.hold_point = (self.x, self.y)
@@ -283,6 +296,11 @@ class DroneWestRide(DroneWallRide):
         self.leg_speed = float(p('leg_speed'))
         self.bottom_speed = float(p('bottom_speed'))
         self.corner_front = float(p('corner_front'))
+        self.corner_speed = float(p('corner_speed'))
+        self.stop_gain = float(p('stop_gain'))
+        self.cliff_stop_gain = float(p('cliff_stop_gain'))
+        self.cliff_close = False
+        self.back_north_tolerance = float(p('back_north_tolerance'))
         self.plateau_face_x = float(p('plateau_face_x'))
         self.points = {prefix: (float(p(prefix + '_x')), float(p(prefix + '_y')))
                        for prefix in ('north_lane_end', 'clue3_view', 'loop_head')}
@@ -424,6 +442,8 @@ class DroneWestRide(DroneWallRide):
         # estimate is 0.25 m off to the north). Elsewhere the loop's trees are
         # in the way: then only a fix close to the estimate counts
         bottom_lane = -0.3 < self.y < 0.9 and self.x > -4.0
+        if self.cliff_close and abs(fix - self.x) >= 0.3:
+            return      # pressed against the cliff, the beam can pass over its top
         if self.y > NORTH_LANE_Y or bottom_lane or abs(fix - self.x) < 0.3:
             self.fix_position(x=fix, vx=-rate * c)
             self.fix_stats['x used'] += 1
@@ -818,13 +838,14 @@ class DroneWestRide(DroneWallRide):
             self.slide_x = self.points['clue4_line'][0]     # the line itself (the plateau keeps x honest)
         elif state == 'NORTH_RIDE':
             self.leg_start = (self.x, self.y)
+            self.cliff_close = False
         self.set_state(state)
 
     def to_corner(self, dt, v_forward, v_left):
         """On up the west wall to corner_front from the north wall. True there."""
         if self.fresh(self.front_time):
             error = self.front - self.corner_front
-            speed = max(-0.15, min(self.leg_speed, self.approach_gain * error))
+            speed = max(-0.15, min(self.corner_speed, self.stop_gain * error))
         else:
             error, speed = None, 0.15
         self.follow_west_wall(self.west_wall_distance, speed, dt, v_forward, v_left)
@@ -853,6 +874,8 @@ class DroneWestRide(DroneWallRide):
             c, s = math.cos(self.yaw), math.sin(self.yaw)
             self.publish(c * ax + s * ay, -s * ax + c * ay, heading, dt)
         self.get_logger().info(f'{self.state}: {distance:.2f} m to go', throttle_duration_sec=1.0)
+        if self.state == 'BACK_NORTH':
+            return distance < self.back_north_tolerance
         return self.settled(distance < 0.08, 0.3)
 
     def north_ride(self, dt, v_forward, v_left):
@@ -867,7 +890,15 @@ class DroneWestRide(DroneWallRide):
         speed = self.north_ride_speed
         if self.fresh(self.front_time) and self.front < 2.5:
             error = self.front - self.cliff_distance
-            speed = max(-0.15, min(speed, self.approach_gain * error))
+            speed = max(-0.15, min(speed, self.cliff_stop_gain * error))
+            if error < 0.25:
+                self.cliff_close = True
+        elif self.cliff_close:
+            # Was at the cliff, now it "can't see" it: pressed against the
+            # sloped face, the sensor looks over it - this is the stop point
+            self.get_logger().warn(f'NORTH_RIDE: at the cliff (front reads '
+                                   f'{self.front if self.front is not None else float("nan"):.2f} m: over its top)')
+            return True
         self.publish(self.speed_kp * (speed - v_forward), a_left, EAST, dt)
         self.get_logger().info(f'NORTH_RIDE: est x {self.x:+.2f}, front {self.front:.2f} m',
                                throttle_duration_sec=1.0)

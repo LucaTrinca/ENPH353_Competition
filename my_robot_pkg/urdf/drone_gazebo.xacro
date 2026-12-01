@@ -2,7 +2,7 @@
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro">
 
     <!-- Sensor suite
-           - front camera (clues)      /camera/image_raw       720x480, 5 Hz
+           - front camera (clues)      /camera/image_raw       1280x960, 5 Hz
            - down camera (navigation)  /down_camera/image_raw  320x240, 15 Hz
            - altimeter                 /altimeter              height relative to spawn
            - down range (depth cam)    /down_depth             height above the ground, 30 Hz
@@ -138,8 +138,10 @@
             <camera>
                 <horizontal_fov>${FOV * pi / 180}</horizontal_fov>
                 <image>
-                    <width>720</width>
-                    <height>480</height>
+                    <!-- 1280 x 960 (was 720 x 480) - letters 1.78x bigger, so clue 8 reads
+                         from where it is first seen, and 4 by 3 also sees ~3 deg higher -->
+                    <width>1280</width>
+                    <height>960</height>
                 </image>
                 <clip>
                     <near>0.1</near>

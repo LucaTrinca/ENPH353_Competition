@@ -44,10 +44,10 @@ ros2 launch controller_pkg drone_road_follow.launch.py
 # Drone wall ride: start timer, take off, ride the south wall (behind the spawn)
 # to the east corner (low and close to the wall past clue 5; stepping out to read
 # clue 6, which faces west 0.64 m in from the wall, after clue 5 or once the down
-# camera sees the river), turn, ride the east wall to the north-east corner,
-# turn, ride the north wall to the tunnel and touch it (+5 bonus), then climb
-# to 2.3 m, cross onto the mountain's plateau and read clue 8, stop timer,
-# hover. Submits clues 5 - 8 (~2 min; clues 1 - 4 are the second drone's). tunnel_and_clue8:=false
+# camera sees the river), turn, ride the east wall (1.5 m/s, no boards there) to the
+# north-east corner, turn, ride the north wall to the tunnel and touch it (+5 bonus),
+# then back off from it and climb (both at once) to 2.3 m, cross onto the mountain's plateau and read clue 8, stop timer,
+# hover. Submits clues 5 - 8 (~80 s; clues 1 - 4 are the second drone's). tunnel_and_clue8:=false
 # stops at the north-east corner instead. Starts two programs: drone_wall_ride (flight only) and
 # clue_finder (cameras: finds, reads and submits the clue boards to the score
 # tracker, saves them to ~/drone_images/clues_<time>/ with clues_read.csv, and
@@ -84,7 +84,7 @@ ros2 launch controller_pkg drone_teleop.launch.py
 | Sensor | Topic | Use |
 | :--- | :--- | :--- |
 | Down camera, 320x240 at 15 Hz, 134 deg FOV | `/down_camera/image_raw` | Road following, ground velocity (optical flow) |
-| Front camera, 720x480 at 5 Hz, tilted down 0.6 rad | `/camera/image_raw` | Clue boards |
+| Front camera, 1280x960 at 5 Hz, tilted down 0.6 rad | `/camera/image_raw` | Clue boards |
 | Left / right cameras, 1280x960 at 5 Hz, 70 deg FOV, tilted down 0.25 rad | `/left_camera/image_raw`, `/right_camera/image_raw` | Clue boards beside the drone (wall ride) |
 | Right range sensor (32x4 depth strip, 1.2 rad wide), 30 Hz | `/right_depth` | Distance to the wall on the right, and the wall's angle (yaw correction) |
 | Front range sensor (8x4 depth strip), 15 Hz | `/front_depth` | Wall ahead (corners) |
@@ -164,7 +164,7 @@ Things the route is built around:
 - The truck drives round the road loop (0.08 m tall) and the pedestrian crosses
   at y -0.5: drone 2 flies over the truck at 0.35 m and never near the crossing.
 - A gust at liftoff can push a drone ~0.6 m, so drone 2 only takes off once
-  drone 1 has ridden the south wall for 6 s (or after 5 s if drone 1 isn't
+  drone 1 has ridden the south wall for 2 s (or after 5 s if drone 1 isn't
   running).
 - `clues_3_4:=false` (in a `flight_params` file) stops after clue 2.
 

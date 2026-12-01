@@ -11,7 +11,7 @@ score tracker), then:
   2. after drone1_delay seconds (default 5 - drone 2 has spawned and is
      listening by then), starts the first drone (drone_wall_ride.launch.py): it
      starts the timer and rides the walls (clues 5 - 8)
-  3. drone 2 takes off once drone 1 has ridden the south wall for 6 s, reads
+  3. drone 2 takes off once drone 1 has ridden the south wall for 2 s, reads
      clues 1 - 4 and lands. Drone 1 stops the timer at the end of its route.
 
 Arguments: drone1_delay:=<s>, flight_params:=<yaml> (drone 2's parameter
