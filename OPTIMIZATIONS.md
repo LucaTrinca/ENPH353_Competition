@@ -196,11 +196,11 @@ are worth using for any change to how boards are read.
 Clue values are now at most **11 characters** (course rule). The banner template cuts a 12th
 character in half, so the reader can't be relied on for it; `random_clues.py` now makes 1 - 11.
 
-## Where it stands (changes 1 - 8)
+## Where it stands (changes 1 - 9)
 
 | | Baseline | Now |
 |---|---|---|
-| Timer | 106.6 s | **~73 s** (65.3 - 77.6) |
+| Timer | 106.6 s | **~70 s** (63.3 - 74.3) |
 | Takeoff to riding | ~5.7 s | 2.2 - 2.4 s |
 | East wall + 2 turns | ~16 s | ~9 s |
 | Tunnel to clue 8 read | ~34 s | ~14 s |
@@ -222,6 +222,29 @@ clue 8 read with 100% of the vote, at 1.2 - 1.6% of the image: `D0O8B QO`, `O0DQ
 **~0.05 s** (it already had the board big enough on arriving; once it had to look around for
 1 s), against 5 - 8 s. Timer **65.3 - 77.6 s (mean 73.3)**. The cameras still ran at 4.2 - 4.8
 frames a second (5 asked). **Kept.**
+
+## 9. Clue 6 and clue 8 read from further away (1280 x 960 camera)
+
+**Clue 6:** on its line, drone 1 now stops when the board covers **1.2%** of the front image
+(~2 m away; was 3%, ~1 m) and holds **1.5 s** (was 3). The detour from stepping out to back on
+the wall: **~4.6 - 9.5 s** (was ~12.5).
+
+**Clue 8 during the cross:** once at cruise height, if clue 8 covers 1.2% of the front image it
+is read right there instead of after reaching the plateau (`clue8_in_cross`). The clue 8
+stop is now 1.2% everywhere: at 0.8% (first tried) the views were 0.8 - 1.1% and `D0O8B QO`
+read as `D0O8B QOQ`.
+
+**Problem found and fixed:** the sharper front camera reads clue 5 ~2 m before the drone
+reaches it. That read started the clue 6 step-out early, into clue 5's board and trees (clue 6
+lost, 25 s). Now only the left camera's read (as the drone passes clue 5) starts the step-out.
+
+**Tried in renders, not built: reading clue 6 from the wall line.** Riding low over the river,
+the board on the bank is above the camera: with the camera tilted 34 deg down, it is above the
+image from 1.9 m out, clipped at its top-left corner at 1.6 m and off its left edge closer in
+(read in 1 of 16 rendered views). Stepping out onto the board's line puts it straight ahead.
+
+**Result (5 runs: 3 look-alike clue sets, 2 random): 40/40 clues right**, drone 1 reading every
+hard clue 8 word itself. Timer **63.3 - 74.3 s (mean 69.8)**, from ~73 s. **Kept.**
 
 ## Drone 2: faster to the two corners
 

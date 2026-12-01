@@ -266,14 +266,19 @@ class DroneWallRide(Node):
         self.declare_parameter('cross_overshoot', 1.0)      # m past the plateau point
         self.declare_parameter('clue8_speed', 0.15)         # m/s west across the plateau, close to clue 8
         self.declare_parameter('clue8_far_speed', 0.3)      # m/s while it covers less than clue8_near_area
-        self.declare_parameter('clue8_near_area', 0.006)    # board fraction of the front image (slow down from here)
+        self.declare_parameter('clue8_near_area', 0.009)    # board fraction of the front image (slow down from here)
         self.declare_parameter('clue8_lead', 0.4)           # m, furthest the moving point gets ahead of the drone
-        # Stop once it's big enough to read reliably: letters ~8.6 px at 0.8% of the
-        # 1280 x 960 front image - as big as at 3% of the old 720 x 480 one, where
-        # every look-alike test word read right - so about where it's first seen.
-        # (At 720 x 480, 2% was tried: D0O8B QO read as D0O8B QQQ, O0DQ as O0QQ)
-        self.declare_parameter('clue8_stop_area', 0.008)    # board fraction of the front image to stop at
+        # Stop once it's big enough to read reliably: 1.2% of the 1280 x 960 front
+        # image (letters ~10.5 px), about where the plateau is reached. Look-alike
+        # test words read right from 1.2 - 1.6% views; at 0.8 - 1.1% D0O8B QO read
+        # as D0O8B QOQ. (At 720 x 480, 2% was tried: O0DQ read as O0QQ)
+        self.declare_parameter('clue8_stop_area', 0.012)    # board fraction of the front image to stop at
         self.declare_parameter('clue8_dwell', 1.5)          # s held in front of it (~7 views for the reader)
+        # Clue 8 is readable from ~2 m: during the cross, once at cruise height and
+        # it covers clue8_stop_area, read it there instead of flying on to the
+        # plateau (nothing else that high and facing east is near enough to look
+        # that big)
+        self.declare_parameter('clue8_in_cross', True)
         self.declare_parameter('clue8_timeout', 30.0)       # s before giving up (after any spin)
         # Not in view on reaching the plateau (the drone is often off its
         # estimate, usually south, so the board is clockwise of west): look
@@ -293,8 +298,9 @@ class DroneWallRide(Node):
         self.declare_parameter('visit_clue6', True)
         self.declare_parameter('clue6_wall_distance', 1.04)  # m from the south wall = the board's line (y -1.71)
         self.declare_parameter('clue6_speed', 0.25)         # m/s along the line
-        self.declare_parameter('clue6_stop_area', 0.03)     # board fraction of the front image to stop at
-        self.declare_parameter('clue6_dwell', 3.0)          # s held in front of the board
+        # 1.2% of the 1280 x 960 front image: letters ~10.5 px (the same as clue 8's stop)
+        self.declare_parameter('clue6_stop_area', 0.012)    # board fraction of the front image to stop at
+        self.declare_parameter('clue6_dwell', 1.5)          # s held in front of the board
         self.declare_parameter('clue6_timeout', 25.0)       # s on the line before giving up
         # Clue 5 (x -0.83, facing the south wall, 0.4 - 0.8 m in from the drone's
         # line): passing it 0.4 m from the wall and 0.35 m up, a board close to
@@ -402,6 +408,7 @@ class DroneWallRide(Node):
         self.clue8_point = None
         self.clue8_stop_area = float(p('clue8_stop_area'))
         self.clue8_dwell = float(p('clue8_dwell'))
+        self.clue8_in_cross = bool(p('clue8_in_cross'))
         self.clue8_timeout = float(p('clue8_timeout'))
         self.clue8_spin = bool(p('clue8_spin'))
         self.clue8_look = [math.radians(a) for a in p('clue8_look_deg')]
@@ -781,8 +788,11 @@ class DroneWallRide(Node):
     def board_identified_callback(self, msg):
         # "camera,location,TYPE,VALUE" from clue_finder
         parts = msg.data.split(',')
-        if (len(parts) >= 2 and parts[1] == '5' and self.state == 'RIDE' and self.leg == 0
-                and self.clue5_read_x is None):
+        # Only the left camera's read: it sees clue 5 as the drone passes it. (The
+        # 1280 x 960 front camera can read it ~2 m before - stepping out to clue
+        # 6's line from there runs into clue 5's board and trees)
+        if (len(parts) >= 2 and parts[0] == 'left' and parts[1] == '5' and self.state == 'RIDE'
+                and self.leg == 0 and self.clue5_read_x is None):
             self.clue5_read_x = self.x
             self.get_logger().info('Clue 5 read - clue 6 next')
 
@@ -1155,7 +1165,15 @@ class DroneWallRide(Node):
             if on_plateau and not self.plateau_seen:
                 self.plateau_seen = True
                 self.get_logger().info(f'Over the plateau (ground {self.range_height:.2f} m below)')
-            if k >= 1.0 and (on_plateau or k >= k_max):
+            readable = (self.clue8_in_cross and self.altitude >= self.cruise_altitude - 0.15
+                        and self.front_board_time is not None and self.sim_time - self.front_board_time < 0.3
+                        and self.front_board_area >= self.clue8_stop_area)
+            if readable:
+                self.clue8_yaw = wrap(self.yaw - self.front_board_bearing)
+                self.get_logger().info(f'Clue 8: readable from the cross ({self.front_board_area * 100:.1f}% of the '
+                                       f'front image) - holding {self.clue8_dwell:.1f} s here')
+                self.set_state('CLUE8_HOLD')
+            elif k >= 1.0 and (on_plateau or k >= k_max):
                 if not on_plateau:
                     self.get_logger().warn('Plateau not confirmed by the range sensor - looking for clue 8 anyway')
                 elif math.hypot(tx - self.x, ty - self.y) > 0.15:
