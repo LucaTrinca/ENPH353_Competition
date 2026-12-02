@@ -9,15 +9,14 @@ Route (the wall is always on the drone's right):
      finishes the turn)
   2. ride the south (long) wall to the east corner
   3. turn left 90 deg and ride the east (short) wall to the north-east corner
-  4. turn left again and ride the north wall west to the tunnel at the foot of
-     the mountain, low (0.28 m) and on the tunnel's centre line, until the
-     front range sensor says it's right there, then push gently for 2 s:
-     touching the tunnel earns the +5 bonus (no respawns before it). The
-     touch point is known exactly (the tunnel's east face), so x and y are
-     reset there. Clue 7 faces this approach, so the front camera reads it
-     again, close up.
-  5. up and over to clue 8: back off into open air, climbing from 0.2 m off
-     the tunnel (0.4 m/s up to 1.0 m, then 0.2 m/s so the optical flow over a
+  4. turn left again and ride the north wall west (0.5 m/s) toward the tunnel
+     until clue 7 (beside the tunnel's east face) covers clue7_stop_area of
+     the front image, and hold there clue7_dwell s: reading that board earns
+     the tunnel bonus (+5). (tunnel_touch:=true is the older way: on to the
+     tunnel low (0.28 m), push against it for 2 s, which also resets x and y
+     at its known face, then back off.)
+  5. up and over to clue 8: climb at once while moving 0.5 m south off the
+     north wall (0.4 m/s up to 1.0 m, then 0.2 m/s so the optical flow over a
      0.4 s baseline keeps working) to 2.3 m (altimeter; the plateau is
      1.82 m). Once backed off and 1.0 m up (clear of the tunnel) it climbs and
      flies toward the plateau at once, staying east of its slope until
@@ -232,6 +231,18 @@ class DroneWallRide(Node):
         self.declare_parameter('tunnel_touch_time', 2.0)    # s of gentle push after reaching it
         self.declare_parameter('tunnel_touch_x', 3.73)      # m, drone centre x when touching its east face
         self.declare_parameter('tunnel_timeout', 40.0)      # s on the north wall before giving up
+        # Tunnel bonus (rules update): reaching within 1 m^3 of the tunnel OR reading
+        # the clue board next to it (clue 7, 0.3 m from its east face) earns it.
+        # False = no touch: ride the north wall until clue 7 is big in the front
+        # camera, hold there, then climb straight away (saves the slow approach,
+        # the push and the back-off). True = the old touch (also resets x and y)
+        self.declare_parameter('tunnel_touch', False)
+        self.declare_parameter('clue7_speed', 0.5)          # m/s along the north wall toward it
+        # The left camera's first view from the corner (~0.8%) misreads look-alike
+        # values; the front camera's close view (~4.6% at the old approach) never did
+        self.declare_parameter('clue7_stop_area', 0.025)    # board fraction of the front image to stop at
+        self.declare_parameter('clue7_dwell', 1.5)          # s held there (~7 views for the reader)
+        self.declare_parameter('clue7_max_travel', 1.5)     # m from the corner: stop anyway (the tunnel is ~1.7 m)
         self.declare_parameter('cruise_altitude', 2.3)      # m above the start, crossing to the plateau
         # Up to cross_climb_altitude the optical flow is ignored while climbing
         # anyway (it allows only 0.15 m/s there), so climb quickly; above it,
@@ -326,6 +337,7 @@ class DroneWallRide(Node):
         # resume. After max_recoveries in one state, skip that state instead
         # (except a wall ride, which always resumes)
         self.declare_parameter('watchdog_time', 8.0)        # s
+        self.declare_parameter('lifted_margin', 0.12)       # m above the target height: lifted (see ride)
         self.declare_parameter('recover_distance', 0.4)     # m
         self.declare_parameter('recover_time', 4.0)         # s, longest a recovery move takes
         self.declare_parameter('max_recoveries', 2)
@@ -384,6 +396,13 @@ class DroneWallRide(Node):
         self.tunnel_touch_time = float(p('tunnel_touch_time'))
         self.tunnel_touch_x = float(p('tunnel_touch_x'))
         self.tunnel_timeout = float(p('tunnel_timeout'))
+        self.tunnel_touch = bool(p('tunnel_touch'))
+        self.lifted_margin = float(p('lifted_margin'))
+        self.clue7_speed = float(p('clue7_speed'))
+        self.clue7_stop_area = float(p('clue7_stop_area'))
+        self.clue7_dwell = float(p('clue7_dwell'))
+        self.clue7_max_travel = float(p('clue7_max_travel'))
+        self.clue7_since = None          # when the stop at clue 7 began
         self.cruise_altitude = float(p('cruise_altitude'))
         self.high_climb_rate = float(p('high_climb_rate'))
         self.low_climb_rate = float(p('low_climb_rate'))
@@ -925,8 +944,19 @@ class DroneWallRide(Node):
         if self.leg == 2:
             wall_target = self.tunnel_wall_distance
 
+        # Lifted above the walls (0.5 m) with the wall out of sight: don't search
+        # toward it - that flies over it, and it once ended up sitting on top of
+        # the south wall for minutes (a 3.4 s controller stall under heavy disk
+        # load let it float up to 0.75 m). Move away from the wall side and hold
+        # still along it until back down at the ride height, where the wall is
+        # seen again. (Normally the height is within ~0.04 m of its setpoint,
+        # which ramps toward the target, e.g. down to clue 5's height.)
+        lifted = (not self.fresh(self.wall_time) and self.altitude is not None
+                  and self.altitude > self.altitude_setpoint + self.lifted_margin)
         # Sideways: hold the distance to the wall (it grows when moving left)
-        if self.fresh(self.wall_time):
+        if lifted:
+            a_left = -self.wall_kd * (v_left - self.wall_search_speed)
+        elif self.fresh(self.wall_time):
             a_left = -self.wall_kp * (self.wall[0] - wall_target) - self.wall_kd * v_left
         else:
             # Lost the wall (too far away, or a tree in the way): the wall is
@@ -960,6 +990,30 @@ class DroneWallRide(Node):
         if corner_seen:
             error = self.front - self.corner_distance
             speed = clamp(self.approach_gain * error, speed)
+        if self.leg == 2 and self.state == 'RIDE' and not self.tunnel_touch:
+            # West along the north wall until clue 7 is big in the front camera
+            # (or far enough along), stop and hold so it's read close up
+            corner_seen = False
+            seen = (self.front_board_time is not None and self.sim_time - self.front_board_time < 0.3
+                    and self.front_board_area >= self.clue7_stop_area)
+            too_far = travelled > self.clue7_max_travel or (self.fresh(self.front_time) and self.front < 0.8)
+            if self.clue7_since is None and (seen or too_far):
+                self.clue7_since = self.sim_time
+                if seen:
+                    self.get_logger().info(f'Clue 7: in front of it ({self.front_board_area * 100:.1f}% of the '
+                                           f'front image, travelled {travelled:.2f} m), holding {self.clue7_dwell:.1f} s')
+                else:
+                    self.get_logger().warn(f'Clue 7: not big in view by {travelled:.2f} m along the north wall '
+                                           f'- holding here anyway')
+            if self.clue7_since is None:
+                a_forward = self.speed_kp * (self.clue7_speed - v_forward)
+            else:
+                a_forward = -self.position_kd * v_forward   # hold still
+            self.publish(a_forward, a_left, heading, dt)
+            self.get_logger().info(f'{name}: travelled {travelled:.2f} m, v fwd {v_forward:+.2f}, front board '
+                                   f'{self.front_board_area * 100 if self.front_board_time else 0:.1f}%',
+                                   throttle_duration_sec=1.0)
+            return self.clue7_since is not None and self.sim_time - self.clue7_since >= self.clue7_dwell
         if self.leg == 2 and self.state == 'RIDE':
             # To the tunnel: slow down close to it, then push gently against it
             corner_seen = False
@@ -1021,6 +1075,11 @@ class DroneWallRide(Node):
             a_forward = self.wall_kp * error - self.wall_kd * v_forward
         else:
             a_forward = self.speed_kp * (speed - v_forward)
+        if lifted:
+            a_forward = -self.position_kd * v_forward
+            self.get_logger().warn(f'{name}: {self.altitude:.2f} m up (set {self.altitude_setpoint:.2f}) with the '
+                                   f'wall out of sight - moving away from the wall until back down',
+                                   throttle_duration_sec=1.0)
         self.publish(a_forward, a_left, heading, dt)
         wall = (f'{self.wall[0]:.2f} m {math.degrees(self.wall[1]):+.0f} deg'
                 if self.fresh(self.wall_time) else 'lost')
@@ -1042,6 +1101,10 @@ class DroneWallRide(Node):
             return
         dt = 0.0 if self.last_control_time is None else self.sim_time - self.last_control_time
         self.last_control_time = self.sim_time
+        if dt > 0.5:
+            # The 20 Hz loop didn't run for a while (the process was held up -
+            # heavy CPU or disk load): the drone got no commands meanwhile
+            self.get_logger().warn(f'Control loop stalled for {dt:.1f} s (sim time) - no commands sent')
 
         pose = PoseStamped()
         pose.header.stamp = self.get_clock().now().to_msg()
@@ -1098,7 +1161,7 @@ class DroneWallRide(Node):
                 # Straight into the ride: it finishes the turn and holds the wall distance
                 self.enter_ride()
         elif self.state == 'TURN':
-            if self.leg == 2:
+            if self.leg == 2 and self.tunnel_touch:
                 self.altitude_target = self.tunnel_altitude
             # Turn on the spot to face along the next wall. Once the right
             # sensor sees that wall, hold the distance to it (the spawn is only
@@ -1306,7 +1369,17 @@ class DroneWallRide(Node):
                                    f'(dead reckoning was {self.x - x:+.2f} {self.y - y:+.2f} off)')
             self.x, self.y = x, y
             self.hold_point = (x, y)
-        if self.leg == 2:
+        if self.leg == 2 and not self.tunnel_touch:
+            # At clue 7 (the tunnel bonus): climb now, moving 0.5 m south off the
+            # north wall at the same time - the old back-off point's line, so the
+            # cross to the plateau starts where it always did. (x and y are from
+            # the north-east corner's reset, 1 - 1.5 m back)
+            self.get_logger().info(f'Clue 7 done (tunnel bonus by reading it) - climbing to clue 8 from '
+                                   f'x {self.x:+.2f} y {self.y:+.2f}')
+            self.hold_point = (self.x, self.y - 0.5)
+            self.back_off_from = None       # climb at once: nothing to push off from
+            self.set_state('BACK_OFF')
+        elif self.leg == 2:
             # Touched the tunnel's east face: a known point, so reset x and y
             wall = self.wall[0] if self.fresh(self.wall_time) else self.tunnel_wall_distance
             self.x, self.y = self.tunnel_touch_x, NORTH_WALL_Y - wall

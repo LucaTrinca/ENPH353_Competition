@@ -161,12 +161,24 @@ class DroneWestRide(DroneWallRide):
         self.declare_parameter('leg_speed', 0.4)            # m/s on the point-to-point legs
         self.declare_parameter('corner_front', 0.5)         # m to the north wall in the north-west corner (y 2.25)
         self.declare_parameter('corner_speed', 0.8)         # m/s up the west wall to that corner (after clue 2)
-        # Easing into the two range-measured stops (the north-west corner, the
-        # cliff): speed = this x distance left (drone 1's corners use 0.8)
+        # Easing into the north-west corner stop: speed = this x distance left
+        # (drone 1's corners use 0.8)
         self.declare_parameter('stop_gain', 1.2)            # m/s per m
-        # The cliff needs gentler braking: overshooting it, the front sensor sees
-        # over the sloped face (reads ~3.7 m) and the drone pushes on into it
-        self.declare_parameter('cliff_stop_gain', 0.8)      # m/s per m
+        # Braking for the cliff. Overshooting it, the front sensor sees over the
+        # sloped face (reads ~3.7 m) and the drone pushes on into it. A plain speed
+        # loop (speed_kp 1.5) only braked at ~0.5 m/s^2: the drone was still at
+        # ~0.5 m/s at the face and hit it in most runs (22 of 37). Now a speed
+        # profile for a steady cliff_brake_decel stop aimed cliff_brake_margin short
+        # of the stop point (it arrives at ~1.2 m/s), followed with a stiffer gain,
+        # then over the last cliff_hold_range an overdamped PD on the front range.
+        # Close to the sloped face the front range reads long, so the stop ends
+        # once within 0.12 m and nearly still rather than nudging closer
+        self.declare_parameter('cliff_brake_decel', 0.4)    # m/s^2 the stop profile is planned for
+        self.declare_parameter('cliff_brake_margin', 0.1)   # m short of the stop point
+        self.declare_parameter('cliff_brake_kp', 4.0)       # per m/s, speed gain while braking
+        self.declare_parameter('cliff_hold_range', 0.3)     # m from the stop point: PD on the front range
+        self.declare_parameter('cliff_hold_kp', 2.0)        # per m
+        self.declare_parameter('cliff_hold_kd', 4.0)        # per m/s
         # BACK_NORTH (clue 3 -> the north wall line) ends this close to the line
         # - clue 3's board is well behind by then, and the north ride's wall
         # holding takes it the rest of the way
@@ -221,7 +233,12 @@ class DroneWestRide(DroneWallRide):
         self.corner_front = float(p('corner_front'))
         self.corner_speed = float(p('corner_speed'))
         self.stop_gain = float(p('stop_gain'))
-        self.cliff_stop_gain = float(p('cliff_stop_gain'))
+        self.cliff_brake_decel = float(p('cliff_brake_decel'))
+        self.cliff_brake_kp = float(p('cliff_brake_kp'))
+        self.cliff_brake_margin = float(p('cliff_brake_margin'))
+        self.cliff_hold_range = float(p('cliff_hold_range'))
+        self.cliff_hold_kp = float(p('cliff_hold_kp'))
+        self.cliff_hold_kd = float(p('cliff_hold_kd'))
         self.cliff_close = False
         # Corner turns at the first drone's turn rate (0.9 rad/s; the optical flow
         # is off above 0.2 rad/s anyway, so a quicker turn is less time on the IMU alone)
@@ -415,6 +432,9 @@ class DroneWestRide(DroneWallRide):
             return
         dt = 0.0 if self.last_control_time is None else self.sim_time - self.last_control_time
         self.last_control_time = self.sim_time
+        if dt > 0.5:
+            # (See drone_wall_ride: the process was held up, no commands sent meanwhile)
+            self.get_logger().warn(f'Control loop stalled for {dt:.1f} s (sim time) - no commands sent')
         self.publish_pose()
         elapsed = 0.0 if self.state_start_time is None else self.sim_time - self.state_start_time
         v_forward, v_left = self.body_velocity()
@@ -698,9 +718,17 @@ class DroneWestRide(DroneWallRide):
             a_left = -self.wall_kd * (v_left - self.wall_search_speed)   # drift left to find it
         error = None
         speed = self.north_ride_speed
+        a_forward = self.speed_kp * (speed - v_forward)
         if self.fresh(self.front_time) and self.front < 2.5:
             error = self.front - self.cliff_distance
-            speed = max(-0.15, min(speed, self.cliff_stop_gain * error))
+            if error < self.cliff_hold_range:
+                # Close: hold the distance to the cliff stiffly (backs off if past it)
+                speed = 0.0
+                a_forward = self.cliff_hold_kp * error - self.cliff_hold_kd * v_forward
+            else:
+                speed = min(speed, math.sqrt(2.0 * self.cliff_brake_decel
+                                             * max(0.0, error - self.cliff_brake_margin)))
+                a_forward = self.cliff_brake_kp * (speed - v_forward)
             if error < 0.25:
                 self.cliff_close = True
         elif self.cliff_close:
@@ -709,10 +737,10 @@ class DroneWestRide(DroneWallRide):
             self.get_logger().warn(f'NORTH_RIDE: at the cliff (front reads '
                                    f'{self.front if self.front is not None else float("nan"):.2f} m: over its top)')
             return True
-        self.publish(self.speed_kp * (speed - v_forward), a_left, EAST, dt)
-        self.get_logger().info(f'NORTH_RIDE: est x {self.x:+.2f}, front {self.front:.2f} m',
-                               throttle_duration_sec=1.0)
-        return self.settled(error is not None and abs(error) < 0.08, 0.3)
+        self.publish(a_forward, a_left, EAST, dt)
+        self.get_logger().info(f'NORTH_RIDE: est x {self.x:+.2f}, front {self.front:.2f} m, '
+                               f'v fwd {v_forward:+.2f} (target {speed:.2f})', throttle_duration_sec=0.5)
+        return self.settled(error is not None and abs(error) < 0.12 and abs(v_forward) < 0.1, 0.3)
 
     def cliff_ride(self, dt, elapsed):
         """South along the cliff (on the left: x from it), facing cliff_heading
